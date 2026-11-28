@@ -363,3 +363,163 @@ fn median_of_empty_list_is_an_error_not_a_panic() {
         .unwrap()
         .contains("Median: 2"));
 }
+
+#[test]
+fn json_discovery_returns_the_registry_ordered_fields_and_examples() {
+    let dir = temp_dir("discovery");
+    let out = run_cli(&dir, &["--list", "--json", "--stateless"]);
+    assert!(out.status.success());
+    let catalog = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(catalog.lines().count(), 1);
+    assert!(catalog.contains(&format!("\"count\":{}", calcdex::all_calcs().len())));
+    assert!(catalog.contains("\"id\":\"bmi\""));
+
+    let out = run_cli(&dir, &["--search", "home", "loan", "--json", "--stateless"]);
+    assert!(out.status.success());
+    let search = String::from_utf8(out.stdout).unwrap();
+    assert!(search.contains("\"id\":\"mortgage-payment\""), "{search}");
+
+    let out = run_cli(&dir, &["--describe", "bmi", "--json", "--stateless"]);
+    assert!(out.status.success());
+    let details = String::from_utf8(out.stdout).unwrap();
+    assert!(details.contains("\"input_kind\":\"fields\""), "{details}");
+    assert!(
+        details.contains("\"fields\":[{\"index\":0,\"label\":"),
+        "{details}"
+    );
+    assert!(details.contains("\"example_args\":["), "{details}");
+
+    let out = run_cli(&dir, &["--describe", "age", "--json", "--stateless"]);
+    let details = String::from_utf8(out.stdout).unwrap();
+    assert!(details.contains("MM/DD/YYYY"), "{details}");
+
+    let out = run_cli(&dir, &["--describe", "missing", "--json", "--stateless"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("\"ok\":false"));
+}
+
+#[test]
+fn stateless_runs_leave_history_and_settings_untouched() {
+    let dir = temp_dir("stateless");
+    let cases: &[&[&str]] = &[
+        &["expr", "2+3", "--json", "--stateless"],
+        &["expr", "2+3", "--demo", "--json", "--stateless"],
+        &["bmi", "70", "175", "--json", "--stateless"],
+        &["bmi", "--example", "--json", "--stateless"],
+    ];
+    for args in cases {
+        let out = run_cli(&dir, args);
+        assert!(out.status.success(), "{:?}: {:?}", args, out.stderr);
+        assert!(String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("\"ok\":true"));
+        assert!(!dir.join("history.txt").exists());
+        assert!(!dir.join("settings.txt").exists());
+    }
+    let out = run_cli(&dir, &["--projection", "on", "--json", "--stateless"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!dir.join("settings.txt").exists());
+    let export = dir.join("worked.txt");
+    let out = run_cli(
+        &dir,
+        &[
+            "expr",
+            "2+3",
+            "--export",
+            export.to_str().unwrap(),
+            "--stateless",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!export.exists());
+    // A saved user constant still works in a normal run, but is not read by stateless runs.
+    let out = run_cli(&dir, &["--define", "test_constant=9"]);
+    assert!(out.status.success());
+    let prefs = dir.join("settings.txt");
+    let before = std::fs::read(&prefs).unwrap();
+    let out = run_cli(&dir, &["expr", "test_constant", "--json", "--stateless"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("\"ok\":false"));
+    assert_eq!(std::fs::read(&prefs).unwrap(), before);
+    assert!(!dir.join("history.txt").exists());
+    std::fs::remove_file(prefs).unwrap();
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn json_covers_sweeps_plots_and_practice_without_persisting() {
+    let dir = temp_dir("structured-students");
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "circle",
+                "--vary",
+                "0",
+                "1",
+                "2",
+                "1",
+                "--json",
+                "--stateless",
+            ],
+            "\"rows\":[{\"value\":1",
+        ),
+        (
+            &["expr", "x*x", "--plot", "0", "2", "--json", "--stateless"],
+            "\"csv\":\"x,y\\n",
+        ),
+        (
+            &[
+                "circle",
+                "--practice",
+                "--seed",
+                "7",
+                "--json",
+                "--stateless",
+            ],
+            "\"seed\":\"7\",\"question\":",
+        ),
+        (
+            &[
+                "circle",
+                "--practice",
+                "--seed",
+                "7",
+                "--answer",
+                "1",
+                "--json",
+                "--stateless",
+            ],
+            "\"worked_solution\":",
+        ),
+    ];
+    for (args, want) in cases {
+        let out = run_cli(&dir, args);
+        assert!(out.status.success(), "{:?}: {:?}", args, out.stderr);
+        let report = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(report.lines().count(), 1, "{report}");
+        assert!(report.contains(want), "{report}");
+    }
+    let out = run_cli(
+        &dir,
+        &[
+            "circle",
+            "--vary",
+            "10",
+            "1",
+            "2",
+            "1",
+            "--json",
+            "--stateless",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("\"ok\":false"));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir(dir).unwrap();
+}
