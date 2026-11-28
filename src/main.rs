@@ -196,14 +196,6 @@ fn parse_log_export_flags(rest: &[String]) -> Result<LogFilter, String> {
 
 fn cli(args: &[String]) -> i32 {
     let calcs = all_calcs();
-    // v0.7.0 #38: install the settings file's user-defined
-    // constants so expression runs resolve them (the window
-    // installs the same table at startup).
-    {
-        let valid: BTreeSet<String> = calcs.iter().map(|c| c.id.to_string()).collect();
-        let settings = load_settings(&valid);
-        set_custom_constants(settings.constants);
-    }
     // Global display/copy/spec flags (items #1/#2/#3/#4/#9/#10 +
     // batch --force): they may appear anywhere and only change how
     // a result is SHOWN — the full-precision result (and the log)
@@ -231,6 +223,7 @@ fn cli(args: &[String]) -> i32 {
     // --silent (for --clean/--uninstall). Like the other global
     // flags they may appear anywhere in the arguments.
     let mut json = false;
+    let mut stateless = false;
     let mut dry_run = false;
     let mut silent = false;
     let mut save_example: Option<String> = None;
@@ -406,6 +399,10 @@ fn cli(args: &[String]) -> i32 {
                 json = true;
                 take = 1;
             }
+            "--stateless" => {
+                stateless = true;
+                take = 1;
+            }
             "--dry-run" => {
                 dry_run = true;
                 take = 1;
@@ -445,11 +442,35 @@ fn cli(args: &[String]) -> i32 {
         }
     }
     if args.is_empty() {
-        // Only display flags were given: nothing to run.
-        eprintln!("Nothing to run — give a calculator id or --help.");
-        return 2;
+        return discovery_error(json, "Nothing to run; give a calculator id or --help.");
     }
     let args = &args[..];
+    if stateless {
+        let command = args[0].as_str();
+        let is_read_only = matches!(
+            command,
+            "--list"
+                | "list"
+                | "--search"
+                | "search"
+                | "--describe"
+                | "--version"
+                | "--help"
+                | "--help-guide"
+                | "help"
+                | "-h"
+                | "expr"
+        ) || calcs.iter().any(|calc| calc.id == command);
+        if !is_read_only || export_path.is_some() || save_example.is_some() {
+            return discovery_error(json, "--stateless allows calculator runs and discovery, without exports or saved examples.");
+        }
+    } else {
+        // Load the same custom constants the desktop app uses. This may migrate older data;
+        // stateless automation deliberately skips it.
+        let valid: BTreeSet<String> = calcs.iter().map(|c| c.id.to_string()).collect();
+        let settings = load_settings(&valid);
+        set_custom_constants(settings.constants);
+    }
     if args[0] == "--version" {
         if json {
             println!(
@@ -465,6 +486,9 @@ fn cli(args: &[String]) -> i32 {
         return cli_clean(args[0] == "--uninstall", dry_run, silent, json);
     }
     if args[0] == "--list" || args[0] == "list" {
+        if json {
+            return print_catalog(calcs.iter());
+        }
         for c in &calcs {
             println!("{:<38} [{}] {}", c.id, c.category, c.name);
         }
@@ -473,8 +497,12 @@ fn cli(args: &[String]) -> i32 {
     }
     if args[0] == "--search" || args[0] == "search" {
         // Ranked search with synonyms (item #47).
-        let q = args.get(1).cloned().unwrap_or_default();
-        for idx in search_ranked(&calcs, &q) {
+        let q = args[1..].join(" ");
+        let ranked = search_ranked(&calcs, &q);
+        if json {
+            return print_catalog(ranked.into_iter().map(|idx| &calcs[idx]));
+        }
+        for idx in ranked {
             let c = &calcs[idx];
             println!("{:<38} [{}] {}", c.id, c.category, c.name);
         }
@@ -726,13 +754,20 @@ fn cli(args: &[String]) -> i32 {
     }
     if args[0] == "--describe" {
         let Some(id) = args.get(1) else {
-            eprintln!("--describe needs a calculator id, e.g. CalcDex --describe bmi");
-            return 2;
+            return discovery_error(
+                json,
+                "--describe needs a calculator id, e.g. CalcDex --describe bmi",
+            );
         };
         let Some(calc) = calcs.iter().find(|c| c.id == id.as_str()) else {
-            eprintln!("No calculator called '{id}'. Try: CalcDex --list");
-            return 2;
+            return discovery_error(
+                json,
+                &format!("No calculator called '{id}'. Try: CalcDex --list"),
+            );
         };
+        if json {
+            return print_description(calc);
+        }
         println!("{} [{}]  id: {}", calc.name, calc.category, calc.id);
         println!("{}", calc.desc);
         println!("Formula: {}", formula_for(calc));
@@ -1228,7 +1263,7 @@ fn cli(args: &[String]) -> i32 {
         };
     }
     if args[0] == "--help" || args[0] == "help" || args[0] == "-h" {
-        println!("CalcDex \u{2014} every kind of calculation, offline.\n\nNo arguments: opens the window.\n--list                       list all calculators\n--search <words>             find calculators (ranked, with synonyms: 'home loan' finds the mortgage calculator)\n--describe <id>              show a calculator's fields, hints and example\n--version                    print the version and exit\n--clean                      delete CalcDex's own files (settings, calculation log, class examples and their backups) from the data folder; asks first unless --silent\n--uninstall                  like --clean, and explains how the program files themselves are removed (the installer's uninstaller, or deleting the portable folder)\n--dry-run                    with --clean/--uninstall: list what would be removed, remove nothing\n--silent                     with --clean/--uninstall: skip the confirmation prompt\n--json                       with a run, --version, --clean or --uninstall: print the result as one JSON object on stdout\n--help-guide                 print the built-in help guide (same text as the window's HELP panel / F1)\n--log                        print the calculation log (every successful run, window or command line, is saved there)\n--clear-log                  empty the calculation log (a backup is written first)\n--restore-log                undo the last --clear-log (restores the backup)\n--log-tag <n> <tag>          tag log entry #n (numbers as --log shows them, 1 = newest; the log is backed up before the edit)\n--log-note <n> <note...>     annotate log entry #n (same numbering, same pre-edit backup)\n--lab-export <file>          export the whole log as a plain-text lab record (oldest first, tags and notes included)\n--log-search <text>          print the log entries whose name, inputs, result, tag or note contain the text (entry numbers stay the global ones --log shows)\n--log-filter <key>=<value>   print the log entries matching calc=<id>, tag=<tag>, date=<YYYY-MM-DD>, pinned=yes or text=<words>; several pairs combine\n--log-pin <n>                pin log entry #n so the 500-entry trim never drops it (the log is backed up before the edit)\n--log-unpin <n>              remove entry #n's pin again\n--log-export <file> [flags]  export the entries matching the flags as plain text (flags: --search <text>, --calc <id>, --tag <tag>, --date <YYYY-MM-DD>, --pinned; no flags = the whole log)\n--materials [name or code]   list the built-in materials table (typical density, resistivity, Young's modulus) or look one material up\n--constants                  list the constants library: the CODATA 2018 built-ins plus your own defined constants\n--define <name>=<value>      define your own constant for the Expression Calculator (saved in the shared settings file; built-in names are refused)\n--check-update               ask github.com for the newest release and report it (never downloads anything)\n--favourites                 list favourites + recent (from the shared settings file)
+        println!("CalcDex \u{2014} every kind of calculation, offline.\n\nNo arguments: opens the window.\n--list                       list all calculators\n--search <words>             find calculators (ranked, with synonyms: 'home loan' finds the mortgage calculator)\n--describe <id>              show a calculator's fields, hints and example\n--version                    print the version and exit\n--clean                      delete CalcDex's own files (settings, calculation log, class examples and their backups) from the data folder; asks first unless --silent\n--uninstall                  like --clean, and explains how the program files themselves are removed (the installer's uninstaller, or deleting the portable folder)\n--dry-run                    with --clean/--uninstall: list what would be removed, remove nothing\n--silent                     with --clean/--uninstall: skip the confirmation prompt\n--json                       with a run, --list, --search, --describe, --version, --clean or --uninstall: print one JSON object on stdout\n--stateless                  use built-in constants only; do not read or save settings or calculation history; no file exports\n--help-guide                 print the built-in help guide (same text as the window's HELP panel / F1)\n--log                        print the calculation log (every successful run, window or command line, is saved there)\n--clear-log                  empty the calculation log (a backup is written first)\n--restore-log                undo the last --clear-log (restores the backup)\n--log-tag <n> <tag>          tag log entry #n (numbers as --log shows them, 1 = newest; the log is backed up before the edit)\n--log-note <n> <note...>     annotate log entry #n (same numbering, same pre-edit backup)\n--lab-export <file>          export the whole log as a plain-text lab record (oldest first, tags and notes included)\n--log-search <text>          print the log entries whose name, inputs, result, tag or note contain the text (entry numbers stay the global ones --log shows)\n--log-filter <key>=<value>   print the log entries matching calc=<id>, tag=<tag>, date=<YYYY-MM-DD>, pinned=yes or text=<words>; several pairs combine\n--log-pin <n>                pin log entry #n so the 500-entry trim never drops it (the log is backed up before the edit)\n--log-unpin <n>              remove entry #n's pin again\n--log-export <file> [flags]  export the entries matching the flags as plain text (flags: --search <text>, --calc <id>, --tag <tag>, --date <YYYY-MM-DD>, --pinned; no flags = the whole log)\n--materials [name or code]   list the built-in materials table (typical density, resistivity, Young's modulus) or look one material up\n--constants                  list the constants library: the CODATA 2018 built-ins plus your own defined constants\n--define <name>=<value>      define your own constant for the Expression Calculator (saved in the shared settings file; built-in names are refused)\n--check-update               ask github.com for the newest release and report it (never downloads anything)\n--favourites                 list favourites + recent (from the shared settings file)
 --pack <GCSE|A-Level|AP|Undergrad> [--list]  list one course pack's calculators (item #24)
 --projection [on|off]        show or set classroom projection mode in the shared settings file (the window renders about 1.5x with higher contrast)
 --demo [--reveal]            with a run: print the working with result values hidden (demonstration mode); --reveal shows them. The log always stores the real result
@@ -1274,16 +1309,7 @@ set open <file>              list a set file's problems (never answers)
             AngleMode::Radians
         };
         if let Some((from, to)) = plot {
-            return match plot_csv(&text, from, to, 100, mode) {
-                Ok(csv) => {
-                    print!("{csv}");
-                    0
-                }
-                Err(e) => {
-                    eprintln!("Error: {e}");
-                    1
-                }
-            };
+            return cli_plot(&text, from, to, mode, json);
         }
         return cli_run_text(
             "expression-calculator",
@@ -1297,6 +1323,7 @@ set open <file>              list a set file's problems (never answers)
             demo,
             reveal,
             json,
+            stateless,
         );
     }
     let id = &args[0];
@@ -1334,16 +1361,7 @@ set open <file>              list a set file's problems (never answers)
             AngleMode::Radians
         };
         if let Some((from, to)) = plot {
-            return match plot_csv(&text, from, to, 100, mode) {
-                Ok(csv) => {
-                    print!("{csv}");
-                    0
-                }
-                Err(e) => {
-                    eprintln!("Error: {e}");
-                    1
-                }
-            };
+            return cli_plot(&text, from, to, mode, json);
         }
         return cli_run_text(
             id,
@@ -1357,6 +1375,7 @@ set open <file>              list a set file's problems (never answers)
             demo,
             reveal,
             json,
+            stateless,
         );
     }
     // <id> --practice --seed N [--answer X] (v0.5.0 item #15):
@@ -1364,43 +1383,68 @@ set open <file>              list a set file's problems (never answers)
     // CLI form is stateless exactly like the window's tally note.
     if practice {
         let Some(seed) = seed else {
-            eprintln!("--practice needs --seed <n> so the same problem can be re-made for checking, e.g. CalcDex {id} --practice --seed 7");
-            return 2;
+            return discovery_error(
+                json,
+                &format!("--practice needs --seed <n>, e.g. CalcDex {id} --practice --seed 7."),
+            );
         };
         if !practice_eligible(calc) {
-            eprintln!(
-                "'{}' is not used for practice problems. {PRACTICE_EXCLUSION_NOTE}",
-                calc.name
+            return discovery_error(
+                json,
+                &format!(
+                    "'{}' is not used for practice problems. {PRACTICE_EXCLUSION_NOTE}",
+                    calc.name
+                ),
             );
-            return 2;
         }
         let Some(p) = practice_problem_seeded(calc, seed) else {
-            eprintln!(
-                "Could not make a practice problem for '{}' with seed {seed}.",
-                calc.name
+            return cli_failure(
+                json,
+                1,
+                &format!(
+                    "Could not make a practice problem for '{}' with seed {seed}.",
+                    calc.name
+                ),
             );
-            return 1;
         };
-        println!("Practice — {} (seed {seed})", calc.name);
-        println!("{}", p.question);
-        if let Some(ans) = &answer_ans {
-            return match run_calc(calc.id, &p.args) {
-                Ok(out) => {
-                    match check_answer(calc, &out, ans) {
-                        Ok(o) => println!("{}", o.message),
-                        Err(e) => {
-                            eprintln!("Check: {e}");
-                            return 2;
-                        }
-                    }
-                    println!("\nWorked solution:\n{out}");
-                    0
-                }
-                Err(e) => {
-                    eprintln!("Error: {e}");
-                    1
-                }
-            };
+        let solution = match &answer_ans {
+            Some(ans) => {
+                let out = match run_calc(calc.id, &p.args) {
+                    Ok(out) => out,
+                    Err(e) => return cli_failure(json, 1, &e),
+                };
+                let check = match check_answer(calc, &out, ans) {
+                    Ok(check) => check,
+                    Err(e) => return discovery_error(json, &e),
+                };
+                Some((out, check))
+            }
+            None => None,
+        };
+        if json {
+            // String preserves full-width seed integers in clients using JavaScript numbers.
+            let detail = solution
+                .map(|(out, check)| {
+                    format!(
+                        ",\"correct\":{},\"feedback\":{},\"worked_solution\":{}",
+                        check.correct,
+                        quoted_json(&check.message),
+                        quoted_json(&out)
+                    )
+                })
+                .unwrap_or_default();
+            println!(
+                "{{\"ok\":true,\"calculator\":{},\"seed\":\"{seed}\",\"question\":{}{detail}}}",
+                quoted_json(calc.id),
+                quoted_json(&p.question)
+            );
+        } else {
+            println!("Practice - {} (seed {seed})", calc.name);
+            println!("{}", p.question);
+            if let Some((out, check)) = solution {
+                println!("{}", check.message);
+                println!("\nWorked solution:\n{out}");
+            }
         }
         return 0;
     }
@@ -1432,9 +1476,11 @@ set open <file>              list a set file's problems (never answers)
                     reveal,
                     json,
                 );
-                let entry = make_entry(calc, &nums, &out);
-                let _ = append_history(entry);
-                cli_note_run(calc, &nums);
+                if !stateless {
+                    let entry = make_entry(calc, &nums, &out);
+                    let _ = append_history(entry);
+                    cli_note_run(calc, &nums);
+                }
                 if let Some(title) = &save_example {
                     let rc2 = cli_save_example(title, &ex_note, calc, &nums);
                     if rc2 != 0 {
@@ -1460,8 +1506,12 @@ set open <file>              list a set file's problems (never answers)
     if args.get(1).map(|s| s.as_str()) == Some("--vary") {
         let spec: Vec<&String> = args.iter().skip(2).collect();
         if spec.len() < 4 {
-            eprintln!("Usage: CalcDex {id} --vary <field> <start> <end> <step> <other numbers...>");
-            return 2;
+            return discovery_error(
+                json,
+                &format!(
+                    "Usage: CalcDex {id} --vary <field> <start> <end> <step> <other numbers...>"
+                ),
+            );
         }
         let parse = |s: &String| s.parse::<f64>();
         let (Ok(field), Ok(start), Ok(end), Ok(step)) = (
@@ -1470,34 +1520,58 @@ set open <file>              list a set file's problems (never answers)
             parse(spec[2]),
             parse(spec[3]),
         ) else {
-            eprintln!("--vary needs: a field number, then start, end and step as numbers.");
-            return 2;
+            return discovery_error(
+                json,
+                "--vary needs a field number, then start, end and step as numbers.",
+            );
         };
         let mut others: Vec<f64> = Vec::new();
         for s in &spec[4..] {
             match s.parse::<f64>() {
                 Ok(v) => others.push(v),
                 Err(_) => {
-                    eprintln!("Error: '{}' is not a number.", s);
-                    return 2;
+                    return discovery_error(json, &format!("'{s}' is not a number."));
                 }
             }
         }
         if calc.list || others.len() + 1 != calc.inputs.len() {
-            eprintln!(
-                "Error: '{}' needs {} other number(s) around the varied field.",
-                calc.name,
-                calc.inputs.len().saturating_sub(1)
+            return discovery_error(
+                json,
+                &format!(
+                    "'{}' needs {} other number(s) around the varied field.",
+                    calc.name,
+                    calc.inputs.len().saturating_sub(1)
+                ),
             );
-            return 2;
         }
         let mut base = others.clone();
         if field > base.len() {
-            eprintln!("Error: there is no field {field} on '{}'.", calc.name);
-            return 2;
+            return discovery_error(
+                json,
+                &format!("There is no field {field} on '{}'.", calc.name),
+            );
         }
         base.insert(field, 0.0);
         return match vary_run(calc, &base, field, start, end, step) {
+            Ok(rows) if json => {
+                let entries = rows
+                    .iter()
+                    .map(|row| {
+                        let value = json_number(row.value);
+                        let (field, text) = match &row.result {
+                            Ok(out) => ("result", headline_of(out)),
+                            Err(e) => ("error", e.as_str()),
+                        };
+                        format!("{{\"value\":{value},\"{field}\":{}}}", quoted_json(text))
+                    })
+                    .collect::<Vec<_>>();
+                println!(
+                    "{{\"ok\":true,\"calculator\":{},\"rows\":[{}]}}",
+                    quoted_json(calc.id),
+                    entries.join(",")
+                );
+                0
+            }
             Ok(rows) => {
                 println!("{}", csv_row(&["value".to_string(), "result".to_string()]));
                 for r in &rows {
@@ -1509,10 +1583,7 @@ set open <file>              list a set file's problems (never answers)
                 }
                 0
             }
-            Err(e) => {
-                eprintln!("Error: {e}");
-                1
-            }
+            Err(e) => cli_failure(json, 1, &e),
         };
     }
     let nums = match expand_args(calc, &args[1..]) {
@@ -1546,10 +1617,11 @@ set open <file>              list a set file's problems (never answers)
                 reveal,
                 json,
             );
-            // Every successful CLI run is saved to the same log the window uses.
-            let entry = make_entry(calc, &nums, &out);
-            let _ = append_history(entry);
-            cli_note_run(calc, &nums);
+            if !stateless {
+                let entry = make_entry(calc, &nums, &out);
+                let _ = append_history(entry);
+                cli_note_run(calc, &nums);
+            }
             if let Some(title) = &save_example {
                 let rc2 = cli_save_example(title, &ex_note, calc, &nums);
                 if rc2 != 0 {
@@ -1570,6 +1642,109 @@ set open <file>              list a set file's problems (never answers)
             1
         }
     }
+}
+
+fn cli_plot(text: &str, from: f64, to: f64, mode: AngleMode, json: bool) -> i32 {
+    match plot_csv(text, from, to, 100, mode) {
+        Ok(csv) => {
+            if json {
+                println!("{{\"ok\":true,\"csv\":{}}}", quoted_json(&csv));
+            } else {
+                print!("{csv}");
+            }
+            0
+        }
+        Err(e) => cli_failure(json, 1, &e),
+    }
+}
+
+fn json_number(value: f64) -> String {
+    if value.is_finite() {
+        value.to_string()
+    } else {
+        "null".to_string()
+    }
+}
+
+fn quoted_json(text: &str) -> String {
+    format!("\"{}\"", json_escape(text))
+}
+
+fn discovery_error(json: bool, message: &str) -> i32 {
+    cli_failure(json, 2, message)
+}
+
+fn cli_failure(json: bool, code: i32, message: &str) -> i32 {
+    if json {
+        println!("{{\"ok\":false,\"error\":{}}}", quoted_json(message));
+    } else {
+        eprintln!("{message}");
+    }
+    code
+}
+
+fn calculator_summary(calc: &Calc) -> String {
+    format!(
+        "\"id\":{},\"name\":{},\"category\":{}",
+        quoted_json(calc.id),
+        quoted_json(calc.name),
+        quoted_json(calc.category)
+    )
+}
+
+fn print_catalog<'a>(calcs: impl Iterator<Item = &'a Calc>) -> i32 {
+    let rows: Vec<String> = calcs
+        .map(|calc| format!("{{{}}}", calculator_summary(calc)))
+        .collect();
+    println!(
+        "{{\"ok\":true,\"count\":{},\"calculators\":[{}]}}",
+        rows.len(),
+        rows.join(",")
+    );
+    0
+}
+
+fn print_description(calc: &Calc) -> i32 {
+    let input_kind = if calc.text_run.is_some() {
+        "text"
+    } else if calc.list {
+        if calc.pairs {
+            "pairs"
+        } else {
+            "list"
+        }
+    } else {
+        "fields"
+    };
+    let fields = describe_fields(calc)
+        .iter()
+        .enumerate()
+        .map(|(index, (label, hint))| {
+            format!(
+                "{{\"index\":{index},\"label\":{},\"hint\":{}}}",
+                quoted_json(label),
+                quoted_json(hint)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let example = if input_kind == "text" {
+        quoted_json(calc.example_text)
+    } else {
+        display_tokens(calc, calc.example)
+            .iter()
+            .map(|value| quoted_json(value))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    println!(
+        "{{\"ok\":true,\"calculator\":{{{},\"description\":{},\"formula\":{},\"input_kind\":{},\"fields\":[{fields}],\"example_args\":[{example}]}}}}",
+        calculator_summary(calc),
+        quoted_json(calc.desc),
+        quoted_json(formula_for(calc)),
+        quoted_json(input_kind)
+    );
+    0
 }
 
 /// Escape a string for a JSON string literal. Hand-rolled: the
@@ -2054,7 +2229,7 @@ fn cli_after_run(
         } else {
             out.to_string()
         };
-        let inputs: Vec<String> = nums.iter().map(|v| format!("{v}")).collect();
+        let inputs: Vec<String> = nums.iter().copied().map(json_number).collect();
         println!(
             "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"inputs\":[{}],\"result\":\"{}\"}}",
             json_escape(calc.id),
@@ -2175,6 +2350,7 @@ fn cli_run_text(
     demo: bool,
     reveal: bool,
     json: bool,
+    stateless: bool,
 ) -> i32 {
     let Some(calc) = all_calcs().into_iter().find(|c| c.id == id) else {
         eprintln!("No calculator called '{id}'.");
@@ -2212,18 +2388,9 @@ fn cli_run_text(
                         }
                     }
                 }
-                let entry = LogEntry {
-                    timestamp: now_stamp(),
-                    id: calc.id.to_string(),
-                    name: calc.name.to_string(),
-                    inputs: text.to_string(),
-                    result: out.clone(),
-                    restore: text.to_string(),
-                    tag: String::new(),
-                    note: String::new(),
-                    pinned: false,
-                };
-                let _ = append_history(entry);
+                if !stateless {
+                    cli_log_text(&calc, text, &out);
+                }
                 return rc;
             }
             let mut rc = 0;
@@ -2265,23 +2432,15 @@ fn cli_run_text(
                     }
                 }
             }
-            let entry = LogEntry {
-                timestamp: now_stamp(),
-                id: calc.id.to_string(),
-                name: calc.name.to_string(),
-                inputs: text.to_string(),
-                result: out.clone(),
-                restore: text.to_string(),
-                tag: String::new(),
-                note: String::new(),
-                pinned: false,
-            };
-            let _ = append_history(entry);
-            // Remember the expression + recency in the shared settings.
-            let valid: BTreeSet<String> = all_calcs().iter().map(|c| c.id.to_string()).collect();
-            let mut settings = load_settings(&valid);
-            settings.note_run(calc.id, vec![text.to_string()]);
-            let _ = save_settings_file(&settings);
+            if !stateless {
+                cli_log_text(&calc, text, &out);
+                // Remember the expression + recency in the shared settings.
+                let valid: BTreeSet<String> =
+                    all_calcs().iter().map(|c| c.id.to_string()).collect();
+                let mut settings = load_settings(&valid);
+                settings.note_run(calc.id, vec![text.to_string()]);
+                let _ = save_settings_file(&settings);
+            }
             rc
         }
         Err(e) => {
@@ -2296,6 +2455,20 @@ fn cli_run_text(
             1
         }
     }
+}
+
+fn cli_log_text(calc: &Calc, text: &str, result: &str) {
+    let _ = append_history(LogEntry {
+        timestamp: now_stamp(),
+        id: calc.id.to_string(),
+        name: calc.name.to_string(),
+        inputs: text.to_string(),
+        result: result.to_string(),
+        restore: text.to_string(),
+        tag: String::new(),
+        note: String::new(),
+        pinned: false,
+    });
 }
 
 /// (label, hint) per user-visible field, for --describe: date groups

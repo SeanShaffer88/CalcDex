@@ -148,6 +148,26 @@ For unit converters the two extra numbers pick the units from the
 numbered list shown in that calculator's description.
 `CalcDex --help` explains the rest.
 
+
+### Use CalcDex from local AI and scripts
+
+```powershell
+.\CalcDex.exe --list --json --stateless
+.\CalcDex.exe --search home loan --json --stateless
+.\CalcDex.exe --describe bmi --json --stateless
+.\CalcDex.exe bmi 70 175 --json --stateless
+.\CalcDex.exe expr "sqrt(2)/2" --json --stateless
+```
+
+List and search return calculator IDs and names. Describe returns the input
+kind, ordered fields, hints and example arguments. Use the calculator ID
+followed by those arguments. Omit `--stateless` only if you want to use saved
+constants or keep a record of the run. With it, CalcDex uses only built-in
+constants and does not read or change settings or history. File exports and settings commands are unavailable in that mode.
+Add `--json` to sweeps (`--vary`), expression plots (`--plot`), or seeded
+practice problems to get one result object for a script. Plot points remain
+CSV inside the object. Without `--json` those commands keep their usual output.
+
 ## New in v0.8.0 — the engineers batch
 
 Electronics and mechanical tools, a materials table, and a
