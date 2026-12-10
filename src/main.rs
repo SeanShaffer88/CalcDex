@@ -3258,8 +3258,10 @@ fn describe_fields(calc: &Calc) -> Vec<(String, String)> {
 // --amber #e5c07b, --cyan #56b6c2, --violet #b294f0, --red #f26d6d, radius 0.
 fn configure_style(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
+    // Ordinary interface copy is proportional; only the dedicated
+    // Monospace text style is used for values, expressions and formulas.
     for font in style.text_styles.values_mut() {
-        font.family = egui::FontFamily::Monospace;
+        font.family = egui::FontFamily::Proportional;
     }
     ctx.set_style(style);
     let mut visuals = egui::Visuals::dark();
@@ -3301,16 +3303,16 @@ fn configure_style(ctx: &egui::Context) {
     ctx.style_mut(|style| {
         style
             .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::monospace(13.0));
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
         style
             .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::monospace(13.0));
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
         style
             .text_styles
             .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.0));
         style
             .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::monospace(11.5));
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.interact_size = egui::vec2(48.0, 26.0);
@@ -3339,14 +3341,17 @@ fn apply_projection(ctx: &egui::Context, on: bool) {
 }
 
 fn configure_fonts(ctx: &egui::Context) {
-    // Prefer the real Cascadia Mono / Cascadia Code / Consolas font files
-    // when the machine has them (Windows ships Cascadia with Windows
-    // Terminal and Consolas always); load the file as font data, like
-    // DevTextTools loads Segoe fonts. Otherwise egui's bundled monospace
-    // is used — the family stays Monospace either way.
-    let candidates = [
+    // Keep the two jobs visually distinct: Segoe UI (when Windows has
+    // it) serves ordinary interface copy, while Cascadia/Consolas serve
+    // values, expressions and formulas. On other platforms egui's
+    // bundled proportional and monospace families remain the fallback.
+    let proportional_candidates = [
+        ("segoe-ui", "C:\\Windows\\Fonts\\segoeui.ttf"),
+        ("arial", "C:\\Windows\\Fonts\\arial.ttf"),
+    ];
+    let monospace_candidates = [
         ("cascadia", "C:\\Windows\\Fonts\\CascadiaMono.ttf"),
-        ("cascadia", "C:\\Windows\\Fonts\\CascadiaCode.ttf"),
+        ("cascadia-code", "C:\\Windows\\Fonts\\CascadiaCode.ttf"),
         ("consolas", "C:\\Windows\\Fonts\\consola.ttf"),
         (
             "dejavu-mono",
@@ -3354,19 +3359,26 @@ fn configure_fonts(ctx: &egui::Context) {
         ),
     ];
     let mut fonts = egui::FontDefinitions::default();
-    for (name, path) in candidates {
-        if fonts.font_data.contains_key(name) {
-            continue;
-        }
+    for (name, path) in proportional_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(
                 name.to_owned(),
                 std::sync::Arc::new(egui::FontData::from_owned(bytes)),
             );
-            for family in [egui::FontFamily::Monospace, egui::FontFamily::Proportional] {
-                if let Some(list) = fonts.families.get_mut(&family) {
-                    list.insert(0, name.to_owned());
-                }
+            if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                list.insert(0, name.to_owned());
+            }
+            break;
+        }
+    }
+    for (name, path) in monospace_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                name.to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                list.insert(0, name.to_owned());
             }
             break;
         }
@@ -3383,10 +3395,9 @@ fn configure_fonts(ctx: &egui::Context) {
 //   * the CENTRE: a chip strip of the active mode's calculators, the
 //     selected calculator's form, a prominent DISPLAY for the result,
 //     and the worked steps as a footer block;
-//   * a HISTORY rail docked on the right (the calculation log), which
-//     collapses below the width threshold documented at
-//     `HISTORY_RAIL_MIN_WIDTH` — there the header LOG toggle switches
-//     the centre to the log view instead, as it did in v0.1.x.
+//   * a HISTORY rail docked on the right (the calculation log) when
+//     the window is wide; at narrow sizes LOG opens a movable companion
+//     window so the calculator never disappears.
 
 /// One mode-rail entry: a category (or "All") as a mode.
 struct Mode {
@@ -3514,7 +3525,9 @@ struct App {
     date_texts: Vec<String>,
     list_input: String,
     output: String,
-    /// History rail visible (wide windows) / log view shown (narrow).
+    /// History rail visible when the window is wide, or a movable
+    /// history window when it is narrow. The calculator remains the
+    /// primary view at every size.
     show_log: bool,
     log_entries: Vec<LogEntry>,
     /// v0.3.0: persistent settings (favourites, recent, remembered
@@ -3668,7 +3681,7 @@ impl App {
         } else {
             None
         };
-        App {
+        let mut app = App {
             settings,
             update_rx,
             modes: build_modes(&set),
@@ -3680,7 +3693,10 @@ impl App {
             date_texts: Vec::new(),
             list_input: String::new(),
             output: String::new(),
-            show_log: true,
+            // History is an optional companion view, never the launch
+            // screen; select the first calculator below so the primary
+            // workflow is immediately usable.
+            show_log: false,
             log_entries: load_history(),
             focus_search: false,
             show_batch: false,
@@ -3759,7 +3775,11 @@ impl App {
                 ..Default::default()
             },
             window_rect: None,
+        };
+        if !app.calcs.is_empty() {
+            app.select(0);
         }
+        app
     }
 
     fn persist_settings(&self) {
@@ -4252,14 +4272,14 @@ fn mode_row(
         egui::pos2(rect.min.x + 10.0, cy),
         egui::Align2::LEFT_CENTER,
         mode.short,
-        egui::FontId::monospace(13.0),
+        egui::FontId::proportional(13.0),
         if selected { GREEN } else { TEXT },
     );
     painter.text(
         egui::pos2(rect.max.x - 8.0, cy),
         egui::Align2::RIGHT_CENTER,
         &mode.hint,
-        egui::FontId::monospace(10.5),
+        egui::FontId::proportional(10.5),
         hint,
     );
     let clicked = resp.clicked();
@@ -4366,7 +4386,7 @@ impl LogView {
 }
 
 /// The history (calculation log) content, shared by the docked right
-/// rail and the narrow-window centre log view. Returns
+/// rail and the movable narrow-window companion. Returns
 /// (entry to re-open, clear-log clicked, restore-cleared clicked,
 /// annotation save request (stored index, tag, note)).
 fn history_ui(
@@ -4737,6 +4757,147 @@ fn tip_chip(ui: &mut egui::Ui, name: &str, selected: bool, details: &str) -> egu
     ui.add(btn).on_hover_text(format!("Open {name}\n{details}"))
 }
 
+impl App {
+    /// The primary header exposes one TOOLS menu instead of a row of
+    /// batch/classroom controls. Keeping these actions together leaves
+    /// the search, favourites and calculator workflow visually stable.
+    fn tools_menu_ui(&mut self, ui: &mut egui::Ui) {
+        let active = self.show_batch
+            || self.show_practice
+            || self.show_sets
+            || self.show_constants
+            || self.show_materials
+            || self.settings.projection
+            || self.demo;
+        let response = ui.menu_button(
+            egui::RichText::new("TOOLS")
+                .color(if active { GREEN } else { TEXT })
+                .strong()
+                .size(12.0),
+            |ui| {
+                ui.set_min_width(270.0);
+                ui.label(
+                    egui::RichText::new("BATCH & CLASSROOM TOOLS")
+                        .color(GREEN)
+                        .strong()
+                        .size(11.5),
+                );
+                if tip_sel(
+                    ui,
+                    self.show_batch,
+                    egui::RichText::new("BATCH").color(GREEN),
+                    "Run one calculator over a CSV file — many rows in one go",
+                )
+                .clicked()
+                {
+                    self.show_batch = !self.show_batch;
+                    if self.show_batch {
+                        self.show_help = false;
+                        self.show_practice = false;
+                        self.show_sets = false;
+                        self.show_constants = false;
+                        self.show_materials = false;
+                    }
+                }
+                if tip_sel(
+                    ui,
+                    self.show_practice,
+                    egui::RichText::new("PRACTICE").color(GREEN),
+                    "Practice mode: generated problems with hidden answers, checked like Check My Answer",
+                )
+                .clicked()
+                {
+                    self.show_practice = !self.show_practice;
+                    if self.show_practice {
+                        self.show_batch = false;
+                        self.show_help = false;
+                        self.show_sets = false;
+                        self.show_constants = false;
+                        self.show_materials = false;
+                    }
+                }
+                if tip_sel(
+                    ui,
+                    self.show_sets,
+                    egui::RichText::new("PROBLEM SETS").color(GREEN),
+                    "Build problem sets, export worksheets and answer keys, generate class sets, mark CSVs, and write formula sheets",
+                )
+                .clicked()
+                {
+                    self.show_sets = !self.show_sets;
+                    if self.show_sets {
+                        self.show_batch = false;
+                        self.show_help = false;
+                        self.show_practice = false;
+                        self.show_constants = false;
+                        self.show_materials = false;
+                    }
+                }
+                if tip_sel(
+                    ui,
+                    self.show_constants,
+                    egui::RichText::new("CONSTANTS").color(GREEN),
+                    "Open the CODATA constants library and define or insert custom constants",
+                )
+                .clicked()
+                {
+                    self.show_constants = !self.show_constants;
+                    if self.show_constants {
+                        self.show_batch = false;
+                        self.show_help = false;
+                        self.show_practice = false;
+                        self.show_sets = false;
+                        self.show_materials = false;
+                    }
+                }
+                if tip_sel(
+                    ui,
+                    self.show_materials,
+                    egui::RichText::new("MATERIALS").color(GREEN),
+                    "Open the engineering materials table and fill the beam calculator's E value from a row",
+                )
+                .clicked()
+                {
+                    self.show_materials = !self.show_materials;
+                    if self.show_materials {
+                        self.show_batch = false;
+                        self.show_help = false;
+                        self.show_practice = false;
+                        self.show_sets = false;
+                        self.show_constants = false;
+                    }
+                }
+                ui.separator();
+                if tip_sel(
+                    ui,
+                    self.settings.projection,
+                    egui::RichText::new("PROJECTION").color(GREEN),
+                    "Classroom projection mode: larger text and higher contrast, saved in the settings file",
+                )
+                .clicked()
+                {
+                    self.settings.projection = !self.settings.projection;
+                    self.persist_settings();
+                }
+                if tip_sel(
+                    ui,
+                    self.demo,
+                    egui::RichText::new("DEMO").color(GREEN),
+                    "Demonstration mode: hide result values until REVEAL for presenting live without giving answers away",
+                )
+                .clicked()
+                {
+                    self.demo = !self.demo;
+                    self.demo_revealed = false;
+                }
+            },
+        );
+        response.response.on_hover_text(
+            "Batch and classroom tools: practice, problem sets, constants, materials, projection and demo mode",
+        );
+    }
+}
+
 impl eframe::App for App {
     /// v0.9.0: on exit, persist the last-seen window geometry so
     /// the next launch reopens where this one closed.
@@ -4883,9 +5044,8 @@ impl eframe::App for App {
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             // Wrapped, not plain horizontal: at projection zoom the
-            // logical window is narrower and this long row (title,
-            // BATCH/HELP, the FORMAT group, LOG) used to run off the
-            // right edge and clip (field report, 2026-11-02).
+            // logical window is narrower, so this short row (title,
+            // TOOLS, HELP and LOG) wraps cleanly at the minimum size.
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new("CALCDEX")
@@ -4902,23 +5062,7 @@ impl eframe::App for App {
                     .size(11.5),
                 );
                 ui.separator();
-                if tip_sel(
-                    ui,
-                    self.show_batch,
-                    egui::RichText::new("BATCH").color(GREEN).size(12.0),
-                    "Run one calculator over a CSV file — many rows in one go",
-                )
-                .clicked()
-                {
-                    self.show_batch = !self.show_batch;
-                    if self.show_batch {
-                        self.show_help = false;
-                        self.show_practice = false;
-                        self.show_sets = false;
-                        self.show_constants = false;
-                        self.show_materials = false;
-                    }
-                }
+                self.tools_menu_ui(ui);
                 if tip_btn(
                     ui,
                     egui::RichText::new("HELP").color(GREEN).size(12.0),
@@ -4936,79 +5080,12 @@ impl eframe::App for App {
                     }
                 }
                 ui.separator();
-                // Unified display format (v0.4.0 #1/#2/#3/#37):
-                // one setting, five modes; the figure count appears
-                // for the two counted modes. Display only — the
-                // stored result always keeps full precision.
-                ui.label(egui::RichText::new("FORMAT:").color(self.hint_col()).size(11.5));
-                let mut mode_pick: Option<DisplayMode> = None;
-                for (mode, label, tip) in [
-                    (DisplayMode::Off, "Off", "Show full precision (the stored result is never rounded)"),
-                    (DisplayMode::SigFigs, "Sig figs", "Also show the headline rounded to a number of significant figures"),
-                    (DisplayMode::Decimals, "Decimals", "Also show the headline rounded to a number of decimal places"),
-                    (DisplayMode::Engineering, "Engineer", "Also show the headline in engineering notation with SI prefixes (1.63 k, 4.2 M, 350 m)"),
-                    (DisplayMode::Auto, "Auto", "Infer the significant figures from the numbers you typed and show the headline to that precision"),
-                    (DisplayMode::Exact, "Exact", "Fraction results are labelled exact; pi geometry also shows its exact form (like 25*pi); rational expressions are worked out exactly"),
-                ] {
-                    if tip_sel(
-                        ui,
-                        self.settings.display.mode == mode,
-                        egui::RichText::new(label).size(12.0),
-                        tip,
-                    )
-                    .clicked()
-                    {
-                        mode_pick = Some(mode);
-                    }
-                }
-                if let Some(mode) = mode_pick {
-                    self.settings.display.mode = mode;
-                    if self.settings.display.n.is_none() {
-                        self.settings.display.n = Some(3);
-                    }
-                    self.persist_settings();
-                }
-                if matches!(
-                    self.settings.display.mode,
-                    DisplayMode::SigFigs | DisplayMode::Decimals
-                ) {
-                    let mut n_usize = self.settings.display.n.unwrap_or(3) as usize;
-                    let combo = egui::ComboBox::from_id_salt("format-n")
-                        .selected_text(format!("{n_usize}"))
-                        .width(52.0)
-                        .show_ui(ui, |ui| {
-                            let range: &[usize] = if self.settings.display.mode
-                                == DisplayMode::SigFigs
-                            {
-                                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-                            } else {
-                                &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-                            };
-                            for v in range {
-                                tip_sel_value(
-                                    ui,
-                                    &mut n_usize,
-                                    *v,
-                                    &format!("{v}"),
-                                    "How many figures the rounded headline shows",
-                                );
-                            }
-                        });
-                    combo
-                        .response
-                        .on_hover_text("Choose the figure count for the rounded headline");
-                    if n_usize != self.settings.display.n.unwrap_or(3) as usize {
-                        self.settings.display.n = Some(n_usize as u8);
-                        self.persist_settings();
-                    }
-                }
-                ui.separator();
                 let log_label = format!("LOG ({})", self.log_entries.len());
                 if tip_sel(
                     ui,
                     self.show_log,
                     egui::RichText::new(log_label).color(GREEN).size(12.0),
-                    "Show or hide the history rail — every saved calculation, newest first",
+                    "Show or hide history — it docks on the right when wide and opens as a movable companion window when narrow",
                 )
                 .clicked()
                 {
@@ -5018,9 +5095,8 @@ impl eframe::App for App {
                     }
                 }
             });
-            // Second header row (v0.5.0): the steps style (#12)
-            // and the PRACTICE view toggle (#15) — kept off row 1
-            // so nothing clips at the minimum window width.
+            // The second row keeps only the calculation-step preference;
+            // classroom and batch actions live under TOOLS above.
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("STEPS:").color(self.hint_col()).size(11.5));
                 if tip_sel(
@@ -5044,110 +5120,6 @@ impl eframe::App for App {
                 {
                     self.settings.steps_deeper = true;
                     self.persist_settings();
-                }
-                ui.separator();
-                if tip_sel(
-                    ui,
-                    self.show_practice,
-                    egui::RichText::new("PRACTICE").color(GREEN).size(12.0),
-                    "Practice mode: generated problems with hidden answers, checked like Check My Answer",
-                )
-                .clicked()
-                {
-                    self.show_practice = !self.show_practice;
-                    if self.show_practice {
-                        self.show_batch = false;
-                        self.show_help = false;
-                        self.show_sets = false;
-                        self.show_constants = false;
-                        self.show_materials = false;
-                    }
-                }
-                if self.show_practice {
-                    ui.label(
-                        egui::RichText::new(
-                            "Pick a calculator in the strip, or use RANDOM PROBLEM in the practice view.",
-                        )
-                        .color(self.hint_col())
-                        .size(11.5),
-                    );
-                }
-                ui.separator();
-                if tip_sel(
-                    ui,
-                    self.show_sets,
-                    egui::RichText::new("SETS").color(GREEN).size(12.0),
-                    "Problem sets: build a set, export its worksheet and answer key, generate a class set from a seed, mark a class CSV, write formula sheets, and manage your saved class examples",
-                )
-                .clicked()
-                {
-                    self.show_sets = !self.show_sets;
-                    if self.show_sets {
-                        self.show_batch = false;
-                        self.show_help = false;
-                        self.show_practice = false;
-                        self.show_constants = false;
-                        self.show_materials = false;
-                    }
-                }
-                ui.separator();
-                if tip_sel(
-                    ui,
-                    self.show_constants,
-                    egui::RichText::new("CONSTANTS").color(GREEN).size(12.0),
-                    "The constants library: CODATA 2018 physical constants with INSERT into the Expression Calculator, plus your own defined constants",
-                )
-                .clicked()
-                {
-                    self.show_constants = !self.show_constants;
-                    if self.show_constants {
-                        self.show_batch = false;
-                        self.show_help = false;
-                        self.show_practice = false;
-                        self.show_sets = false;
-                        self.show_materials = false;
-                    }
-                }
-                ui.separator();
-                if tip_sel(
-                    ui,
-                    self.show_materials,
-                    egui::RichText::new("MATERIALS").color(GREEN).size(12.0),
-                    "The materials table: typical density, resistivity and Young's modulus for common engineering materials, with a button that fills the beam calculator's E from a row",
-                )
-                .clicked()
-                {
-                    self.show_materials = !self.show_materials;
-                    if self.show_materials {
-                        self.show_batch = false;
-                        self.show_help = false;
-                        self.show_practice = false;
-                        self.show_sets = false;
-                        self.show_constants = false;
-                    }
-                }
-                ui.separator();
-                if tip_sel(
-                    ui,
-                    self.settings.projection,
-                    egui::RichText::new("PROJECTION").size(12.0),
-                    "Classroom projection mode: the whole window switches to larger text (about 1.5x) and higher contrast, so the back of a classroom can read it. Saved in the settings file",
-                )
-                .clicked()
-                {
-                    self.settings.projection = !self.settings.projection;
-                    self.persist_settings();
-                }
-                if tip_sel(
-                    ui,
-                    self.demo,
-                    egui::RichText::new("DEMO").size(12.0),
-                    "Demonstration mode: run a calculator and its result values stay hidden — inputs and working structure show — until you press REVEAL for that result. For presenting live without giving answers away",
-                )
-                .clicked()
-                {
-                    self.demo = !self.demo;
-                    self.demo_revealed = false;
                 }
             });
             // Third header row (v0.6.0): what the teacher modes
@@ -5375,6 +5347,61 @@ impl eframe::App for App {
                 });
         }
 
+        // A narrow window still keeps the calculator in the centre. If the
+        // user opens LOG, history is a movable companion window rather than
+        // replacing the calculator and hiding the primary workflow.
+        if self.show_log && !wide {
+            let mut close_narrow_history = false;
+            egui::Window::new("HISTORY")
+                .resizable(true)
+                .collapsible(true)
+                .default_size(egui::vec2(420.0, 480.0))
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(
+                                "The calculator remains visible behind this history window.",
+                            )
+                            .color(self.hint_col())
+                            .size(11.5),
+                        );
+                        if tip_btn(
+                            ui,
+                            egui::RichText::new("HIDE HISTORY"),
+                            "Hide the history window and keep the calculator unobstructed",
+                        )
+                        .clicked()
+                        {
+                            close_narrow_history = true;
+                        }
+                    });
+                    let out = history_ui(
+                        ui,
+                        &self.log_entries,
+                        self.backup_exists,
+                        &mut self.log_edit,
+                        &mut self.log_view,
+                    );
+                    if out.restore.is_some() {
+                        hist_restore = out.restore;
+                    }
+                    hist_clear = hist_clear || out.clear;
+                    hist_restore_cleared = hist_restore_cleared || out.restore_cleared;
+                    if out.save_edit.is_some() {
+                        hist_save_edit = out.save_edit;
+                    }
+                    if out.pin.is_some() {
+                        hist_pin = out.pin;
+                    }
+                    if out.export.is_some() {
+                        hist_export = out.export;
+                    }
+                });
+            if close_narrow_history {
+                self.show_log = false;
+            }
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.show_help {
                 self.help_ui(ui);
@@ -5414,32 +5441,6 @@ impl eframe::App for App {
                     .show(ui, |ui| {
                         self.materials_ui(ui);
                     });
-                return;
-            }
-            // Narrow window + log on: the centre becomes the log view
-            // (the v0.1.x behaviour the LOG toggle has always had).
-            if self.show_log && !wide {
-                let out = history_ui(
-                    ui,
-                    &self.log_entries,
-                    self.backup_exists,
-                    &mut self.log_edit,
-                    &mut self.log_view,
-                );
-                if out.restore.is_some() {
-                    hist_restore = out.restore;
-                }
-                hist_clear = hist_clear || out.clear;
-                hist_restore_cleared = hist_restore_cleared || out.restore_cleared;
-                if out.save_edit.is_some() {
-                    hist_save_edit = out.save_edit;
-                }
-                if out.pin.is_some() {
-                    hist_pin = out.pin;
-                }
-                if out.export.is_some() {
-                    hist_export = out.export;
-                }
                 return;
             }
             egui::ScrollArea::vertical()
@@ -5796,15 +5797,21 @@ impl App {
                     let headline = self.output.lines().next().unwrap_or("");
                     ui.label(
                         egui::RichText::new(headline)
+                            .monospace()
                             .color(GREEN)
                             .strong()
-                            .size(24.0),
+                            .size(34.0),
                     );
                     let fmt = self.effective_format();
                     if let Some(line) =
                         headline_display(&self.output, &fmt, &self.raw_input_strings())
                     {
-                        ui.label(egui::RichText::new(line).color(TEXT).size(15.0));
+                        ui.label(
+                            egui::RichText::new(line)
+                                .monospace()
+                                .color(TEXT)
+                                .size(18.0),
+                        );
                     }
                     if fmt.mode == DisplayMode::Exact {
                         // Item #14: the exact-form line for this run.
@@ -5820,7 +5827,12 @@ impl App {
                         } else {
                             exact_line(&self.calcs[idx], &self.last_args)
                         };
-                        ui.label(egui::RichText::new(line).color(TEXT).size(15.0));
+                        ui.label(
+                            egui::RichText::new(line)
+                                .monospace()
+                                .color(TEXT)
+                                .size(18.0),
+                        );
                     }
                 }
                 if self.demo && !self.output.is_empty() && !is_error {
@@ -5850,8 +5862,24 @@ impl App {
             self.demo_revealed = !self.demo_revealed;
         }
         ui.add_space(8.0);
-        if !self.output.is_empty() && !is_error && !demo_hidden {
-            self.result_tools_ui(ui);
+        if !self.output.is_empty() && !is_error {
+            // Precision, copy and export actions live in the same raised
+            // answer zone as the headline, rather than in navigation or
+            // at the bottom of the calculator form.
+            egui::Frame::new()
+                .fill(RAISED)
+                .inner_margin(egui::Margin::same(10))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgb(0x26, 0x26, 0x26),
+                ))
+                .show(ui, |ui| {
+                    if !demo_hidden {
+                        self.result_tools_ui(ui);
+                        ui.separator();
+                    }
+                    self.export_ui(ui);
+                });
             ui.add_space(8.0);
         }
 
@@ -5877,6 +5905,7 @@ impl App {
             );
             let resp = ui.add(
                 egui::TextEdit::multiline(&mut self.list_input)
+                    .font(egui::TextStyle::Monospace)
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
@@ -5932,6 +5961,7 @@ impl App {
                         );
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.date_texts[gi])
+                                .font(egui::TextStyle::Monospace)
                                 .hint_text("MM/DD/YYYY")
                                 .desired_width(170.0),
                         );
@@ -5966,7 +5996,9 @@ impl App {
                             ),
                         );
                         let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.inputs[i]).desired_width(field_w),
+                            egui::TextEdit::singleline(&mut self.inputs[i])
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(field_w),
                         );
                         let _ =
                             resp.on_hover_text(format!("Type a value for {}", inputs_labels[i]));
@@ -6039,12 +6071,14 @@ impl App {
                 );
                 ui.label(
                     egui::RichText::new(formula_for(calc))
+                        .monospace()
                         .color(TEXT)
                         .size(13.0),
                 );
                 for (sym, meaning) in glossary {
                     ui.label(
                         egui::RichText::new(format!("{sym} = {meaning}"))
+                            .monospace()
                             .color(TEXT)
                             .size(12.5),
                     );
@@ -6082,9 +6116,8 @@ impl App {
             } else {
                 footer
             };
-            ui.label(egui::RichText::new(footer).color(TEXT).size(13.0));
+            ui.label(egui::RichText::new(footer).monospace().color(TEXT).size(13.0));
         }
-        self.export_ui(ui);
         self.plot_ui(ui);
         self.vary_ui(ui);
     }
@@ -6115,6 +6148,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.check_text)
+                    .font(egui::TextStyle::Monospace)
                     .hint_text("your answer")
                     .desired_width(200.0),
             )
@@ -6173,8 +6207,6 @@ impl App {
     /// BATCH too).
     fn export_ui(&mut self, ui: &mut egui::Ui) {
         let Some(idx) = self.selected else { return };
-        ui.add_space(8.0);
-        ui.separator();
         ui.label(
             egui::RichText::new("EXPORT WORKED SOLUTION")
                 .color(GREEN)
@@ -6306,11 +6338,19 @@ impl App {
         ui.label(egui::RichText::new("PLOT").color(GREEN).strong().size(12.0));
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("x from").color(TEXT).size(12.0));
-            ui.add(egui::TextEdit::singleline(&mut self.plot_from).desired_width(70.0))
+            ui.add(
+                egui::TextEdit::singleline(&mut self.plot_from)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(70.0),
+            )
                 .on_hover_text("The left edge of the plot (the smallest x shown)");
             ui.label(egui::RichText::new("to").color(TEXT).size(12.0));
-            ui.add(egui::TextEdit::singleline(&mut self.plot_to).desired_width(70.0))
-                .on_hover_text("The right edge of the plot (the largest x shown)");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.plot_to)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(70.0),
+            )
+            .on_hover_text("The right edge of the plot (the largest x shown)");
             ui.label(
                 egui::RichText::new(format!("y = {expr}"))
                     .color(self.hint_col())
@@ -6378,7 +6418,7 @@ impl App {
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "Nothing to plot — the expression gives no values in this range.",
-                egui::FontId::monospace(12.0),
+                egui::FontId::proportional(12.0),
                 TEXT,
             );
             return;
@@ -6944,6 +6984,77 @@ impl App {
     /// override (#2), the ROUNDING setting (#9), COPY buttons
     /// (#4) and SPEC CHECK (#10). Shown only with a result up.
     fn result_tools_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            egui::RichText::new("ANSWER CONTROLS")
+                .color(GREEN)
+                .strong()
+                .size(12.0),
+        );
+        // Precision belongs to the answer it changes, not to the global
+        // navigation header. It is shown beside the result after a run.
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("FORMAT:").color(self.hint_col()).size(11.5));
+            let mut mode_pick: Option<DisplayMode> = None;
+            for (mode, label, tip) in [
+                (DisplayMode::Off, "Off", "Show full precision (the stored result is never rounded)"),
+                (DisplayMode::SigFigs, "Sig figs", "Show this result's headline rounded to a number of significant figures"),
+                (DisplayMode::Decimals, "Decimals", "Show this result's headline rounded to a number of decimal places"),
+                (DisplayMode::Engineering, "Engineer", "Show this result's headline in engineering notation with SI prefixes"),
+                (DisplayMode::Auto, "Auto", "Infer significant figures from the numbers you typed for this result"),
+                (DisplayMode::Exact, "Exact", "Show the exact form where one exists, such as a fraction or pi geometry"),
+            ] {
+                if tip_sel(
+                    ui,
+                    self.settings.display.mode == mode,
+                    egui::RichText::new(label).size(12.0),
+                    tip,
+                )
+                .clicked()
+                {
+                    mode_pick = Some(mode);
+                }
+            }
+            if let Some(mode) = mode_pick {
+                self.settings.display.mode = mode;
+                if self.settings.display.n.is_none() {
+                    self.settings.display.n = Some(3);
+                }
+                self.persist_settings();
+            }
+            if matches!(
+                self.settings.display.mode,
+                DisplayMode::SigFigs | DisplayMode::Decimals
+            ) {
+                let mut n_usize = self.settings.display.n.unwrap_or(3) as usize;
+                let combo = egui::ComboBox::from_id_salt("answer-format-n")
+                    .selected_text(format!("{n_usize}"))
+                    .width(52.0)
+                    .show_ui(ui, |ui| {
+                        let range: &[usize] = if self.settings.display.mode == DisplayMode::SigFigs {
+                            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+                        } else {
+                            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+                        };
+                        for v in range {
+                            tip_sel_value(
+                                ui,
+                                &mut n_usize,
+                                *v,
+                                &format!("{v}"),
+                                "How many figures the rounded answer headline shows",
+                            );
+                        }
+                    });
+                combo
+                    .response
+                    .on_hover_text("Choose the figure count for the answer headline");
+                if n_usize != self.settings.display.n.unwrap_or(3) as usize {
+                    self.settings.display.n = Some(n_usize as u8);
+                    self.persist_settings();
+                }
+            }
+        });
+        ui.separator();
         // VIEW override — re-renders THIS result only.
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("VIEW:").color(self.hint_col()).size(11.5));
@@ -6951,7 +7062,7 @@ impl App {
                 ui,
                 self.override_format.is_none(),
                 egui::RichText::new("Global").size(12.0),
-                "Use the header FORMAT setting for this result",
+                "Use the answer controls' FORMAT setting for this result",
             )
             .clicked()
             {

@@ -1,0 +1,21 @@
+name: GUI acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release GUI
+        run: cargo build --release --locked
+      - name: Minimum-size Projection keyboard calculation
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File packaging/test-gui-acceptance.ps1 `
+            -ExePath target/release/CalcDex.exe
