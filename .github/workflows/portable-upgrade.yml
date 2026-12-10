@@ -1,0 +1,42 @@
+name: PortableApps upgrade
+
+on:
+  workflow_dispatch:
+    inputs:
+      old_package_url:
+        description: "HTTPS URL of the older CalcDexPortable_*.paf.exe package"
+        required: true
+        type: string
+      new_package_url:
+        description: "HTTPS URL of the newer CalcDexPortable_*.paf.exe package"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download packages
+        shell: pwsh
+        env:
+          OLD_URL: ${{ inputs.old_package_url }}
+          NEW_URL: ${{ inputs.new_package_url }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path test-packages | Out-Null
+          Invoke-WebRequest -Uri $env:OLD_URL -OutFile test-packages/old.paf.exe
+          Invoke-WebRequest -Uri $env:NEW_URL -OutFile test-packages/new.paf.exe
+          Get-FileHash test-packages/old.paf.exe -Algorithm SHA256
+          Get-FileHash test-packages/new.paf.exe -Algorithm SHA256
+
+      - name: Install old package, create data, and upgrade in place
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File packaging/test-paf-upgrade.ps1 `
+            -OldPackage test-packages/old.paf.exe `
+            -NewPackage test-packages/new.paf.exe

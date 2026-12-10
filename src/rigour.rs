@@ -776,18 +776,14 @@ pub fn spec_measurements(output: &str) -> Vec<SpecMeasurement> {
             let Some(first_eq) = sentence.find('=') else {
                 continue;
             };
-            let raw_label = sentence[..first_eq]
-                .trim()
-                .trim_end_matches(':')
-                .trim();
+            let raw_label = sentence[..first_eq].trim().trim_end_matches(':').trim();
             if raw_label.is_empty() {
                 continue;
             }
             let mut search = first_eq + 1;
             while search < sentence.len() {
                 let tail = &sentence[search..];
-                let Some((number_start, number_end)) = number_spans(tail).into_iter().next()
-                else {
+                let Some((number_start, number_end)) = number_spans(tail).into_iter().next() else {
                     break;
                 };
                 let absolute_start = search + number_start;
@@ -803,7 +799,14 @@ pub fn spec_measurements(output: &str) -> Vec<SpecMeasurement> {
                     unit,
                 });
                 line_had_result = true;
-                search = unit_end.max(absolute_end + 1);
+                search = if unit_end > absolute_end {
+                    unit_end
+                } else {
+                    absolute_end.saturating_add(1).min(sentence.len())
+                };
+                if search >= sentence.len() {
+                    break;
+                }
                 // Do not scan numbers before another '='. A formula's
                 // constants are not result values.
                 if let Some(next_eq) = sentence[search..].find('=') {
@@ -838,11 +841,7 @@ pub fn spec_measurements(output: &str) -> Vec<SpecMeasurement> {
 /// and rounds the stress headline. Its values are recomputed from the
 /// already parsed inputs so a boundary decision uses the same unrounded
 /// numbers as the calculator, never its six-decimal display text.
-pub fn spec_measurements_for_calc(
-    calc: &Calc,
-    args: &[f64],
-    output: &str,
-) -> Vec<SpecMeasurement> {
+pub fn spec_measurements_for_calc(calc: &Calc, args: &[f64], output: &str) -> Vec<SpecMeasurement> {
     if calc.id == "beam-bending" && args.len() >= 7 {
         let l = args[0];
         let p = args[1];
@@ -885,7 +884,34 @@ pub fn spec_measurements_for_calc(
             ];
         }
     }
-    spec_measurements(output)
+    // Calculator closures normally format with reader-friendly rounding
+    // (`nd`, money and scientific helpers). Render the same successful
+    // closure once in a private raw-output scope so selected Spec Checks
+    // compare the original f64 values for every calculator, not only the
+    // beam-specific values above. If a calculator cannot be rendered again,
+    // retain the already available output as a safe compatibility fallback.
+    let raw_output = crate::with_raw_calculation_output(|| crate::run_calc(calc.id, args).ok());
+    raw_output
+        .as_deref()
+        .map(spec_measurements)
+        .unwrap_or_else(|| spec_measurements(output))
+}
+
+/// The text calculator has no numeric `args` slice, so it gets its own
+/// replay hook. This keeps expression Spec Checks on the same raw-output
+/// path as every fixed-input calculator.
+pub fn spec_measurements_for_text(
+    calc: &Calc,
+    text: &str,
+    degrees: bool,
+    output: &str,
+) -> Vec<SpecMeasurement> {
+    let raw_output =
+        crate::with_raw_calculation_output(|| crate::run_text_calc(calc.id, text, degrees).ok());
+    raw_output
+        .as_deref()
+        .map(spec_measurements)
+        .unwrap_or_else(|| spec_measurements(output))
 }
 
 fn result_matches(measurement: &SpecMeasurement, target_label: &str) -> bool {
@@ -1022,12 +1048,16 @@ pub fn spec_check_measurements(
         .collect())
 }
 
-/// Backward-compatible check for callers that only have a block of text.
-/// It now uses the same inclusive limit rules and carries any unit found in
-/// the text, but keeps the original all-result-lines behaviour.
-pub fn spec_check(output: &str, min: f64, max: f64) -> Vec<SpecVerdict> {
-    spec_measurements(output)
-        .into_iter()
+/// Apply legacy all-result limits to already extracted measurements.
+/// Keeping this separate from the text parser lets the calculator-specific
+/// raw rerun feed both selected and legacy Spec Checks.
+pub fn spec_check_measurements_all(
+    measurements: &[SpecMeasurement],
+    min: f64,
+    max: f64,
+) -> Vec<SpecVerdict> {
+    measurements
+        .iter()
         .map(|measurement| {
             check_value(
                 &measurement.label,
@@ -1038,6 +1068,13 @@ pub fn spec_check(output: &str, min: f64, max: f64) -> Vec<SpecVerdict> {
             )
         })
         .collect()
+}
+
+/// Backward-compatible check for callers that only have a block of text.
+/// It now uses the same inclusive limit rules and carries any unit found in
+/// the text, but keeps the original all-result-lines behaviour.
+pub fn spec_check(output: &str, min: f64, max: f64) -> Vec<SpecVerdict> {
+    spec_check_measurements_all(&spec_measurements(output), min, max)
 }
 
 pub fn spec_verdict_lines(output: &str, min: f64, max: f64) -> Vec<String> {

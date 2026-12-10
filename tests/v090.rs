@@ -282,14 +282,29 @@ fn exported_calculations_can_be_reopened_and_compared() {
         &dir,
         &["bmi", "70", "175", "--export", first.to_str().unwrap()],
     );
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let out = run_cli(
         &dir,
         &["bmi", "80", "175", "--export", second.to_str().unwrap()],
     );
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let out = run_cli(&dir, &["--reopen", first.to_str().unwrap(), "--json", "--stateless"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run_cli(
+        &dir,
+        &["--reopen", first.to_str().unwrap(), "--json", "--stateless"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let reopened = String::from_utf8(out.stdout).unwrap();
     assert!(reopened.contains("22.86"), "{reopened}");
     let out = run_cli(
@@ -302,10 +317,107 @@ fn exported_calculations_can_be_reopened_and_compared() {
             "--stateless",
         ],
     );
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let compared = String::from_utf8(out.stdout).unwrap();
     assert!(compared.contains("compare"), "{compared}");
-    assert!(compared.contains("22.86") && compared.contains("26.12"), "{compared}");
+    assert!(
+        compared.contains("22.86") && compared.contains("26.12"),
+        "{compared}"
+    );
+}
+
+#[test]
+fn expression_records_restore_radians_and_custom_constant_snapshots() {
+    let dir = temp_dir("replay-context");
+    let record = dir.join("expression.txt");
+
+    let out = run_cli(&dir, &["--define", "saved_gain=3"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run_cli(
+        &dir,
+        &[
+            "expr",
+            "sin(1) + saved_gain",
+            "--radians",
+            "--export",
+            record.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let exported = std::fs::read_to_string(&record).unwrap();
+    assert!(exported.contains("record_angle_mode=radians"), "{exported}");
+    assert!(
+        exported.contains("record_constant=saved_gain=3"),
+        "{exported}"
+    );
+    assert!(exported.contains("record_formula_version="), "{exported}");
+
+    // Change the live settings after saving. Reopen must use the record's
+    // snapshot, not the current setting, and must not silently switch to
+    // the default degrees mode.
+    let out = run_cli(&dir, &["--define", "saved_gain=100"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run_cli(
+        &dir,
+        &[
+            "--reopen",
+            record.to_str().unwrap(),
+            "--json",
+            "--stateless",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reopened = String::from_utf8(out.stdout).unwrap();
+    assert!(reopened.contains("3.841470984"), "{reopened}");
+    assert!(
+        !reopened.contains("3.017452406"),
+        "replayed in degrees: {reopened}"
+    );
+
+    // A formula-version change is visible to both automation clients and
+    // people reading the replay output.
+    let stale = exported.replace(
+        &format!("record_formula_version={}", env!("CARGO_PKG_VERSION")),
+        "record_formula_version=0.0.0",
+    );
+    std::fs::write(&record, stale).unwrap();
+    let out = run_cli(
+        &dir,
+        &[
+            "--reopen",
+            record.to_str().unwrap(),
+            "--json",
+            "--stateless",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let warning_json = String::from_utf8(out.stdout).unwrap();
+    assert!(warning_json.contains("warning"), "{warning_json}");
+    assert!(warning_json.contains("0.0.0"), "{warning_json}");
 }
 
 #[test]
@@ -324,12 +436,22 @@ fn demo_json_export_masks_answers_in_the_file_too() {
             export.to_str().unwrap(),
         ],
     );
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let report = String::from_utf8(out.stdout).unwrap();
     assert!(report.contains("•••"), "{report}");
     let worksheet = std::fs::read_to_string(export).unwrap();
-    assert!(worksheet.contains("answers hidden") || worksheet.contains("•••"), "{worksheet}");
-    assert!(!worksheet.contains("22.857142"), "real answer leaked: {worksheet}");
+    assert!(
+        worksheet.contains("answers hidden") || worksheet.contains("•••"),
+        "{worksheet}"
+    );
+    assert!(
+        !worksheet.contains("22.857142"),
+        "real answer leaked: {worksheet}"
+    );
 
     // The ordinary screen/text path must hide the same value in both
     // stdout and its worksheet, not only the JSON path above.
@@ -346,12 +468,22 @@ fn demo_json_export_masks_answers_in_the_file_too() {
             text_export.to_str().unwrap(),
         ],
     );
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let screen = String::from_utf8(out.stdout).unwrap();
     assert!(screen.contains("Demonstration mode"), "{screen}");
-    assert!(!screen.contains("22.857142"), "real answer leaked: {screen}");
+    assert!(
+        !screen.contains("22.857142"),
+        "real answer leaked: {screen}"
+    );
     let text_worksheet = std::fs::read_to_string(text_export).unwrap();
-    assert!(!text_worksheet.contains("22.857142"), "real answer leaked: {text_worksheet}");
+    assert!(
+        !text_worksheet.contains("22.857142"),
+        "real answer leaked: {text_worksheet}"
+    );
 }
 
 #[test]

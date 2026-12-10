@@ -12,18 +12,18 @@ use calcdex::meta::{
     COURSE_PACKS, COURSE_PACK_NAMES,
 };
 use calcdex::rigour::{
-    annotate_display, check_for_updates, constant_value_str, format_copy, has_units,
-    headline_display, set_custom_constants, spec_check_measurements,
-    spec_measurements_for_calc, validate_constant_name, AngleMode, CopyFormat,
-    DisplayFormat, DisplayMode, RoundingMode, SpecMeasurement, SpecTarget, SpecVerdict, CONSTANTS,
-    HELP_TEXT,
+    annotate_display, check_for_updates, constant_value_str, custom_constants, format_copy,
+    has_units, headline_display, set_custom_constants, spec_check_measurements,
+    spec_measurements_for_calc, spec_measurements_for_text, validate_constant_name, AngleMode,
+    CopyFormat, DisplayFormat, DisplayMode, RoundingMode, SpecMeasurement, SpecTarget, SpecVerdict,
+    CONSTANTS, HELP_TEXT,
 };
 use calcdex::settings::{load_settings, save_settings as save_settings_file, Settings};
 use calcdex::students::{
     check_answer, deeper_steps, default_export_path, exact_line, exact_line_for_expression,
     plot_csv, practice_eligible, practice_problem, practice_problem_seeded, practice_random,
-    sample_function, solution_text, solution_text_for_text, PracticeProblem, Rng,
-    PRACTICE_EXCLUSION_NOTE,
+    sample_function, solution_text_for_text_with_context, solution_text_with_context,
+    PracticeProblem, Rng, PRACTICE_EXCLUSION_NOTE,
 };
 use calcdex::teachers::{
     answer_key_text, entry_problem_line, formula_sheet_text, generate_set, load_examples,
@@ -248,19 +248,95 @@ fn unescape_record_value(value: &str) -> String {
     out
 }
 
-fn read_calculation_record(path: &std::path::Path) -> Result<(String, Vec<String>), String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("Could not read calculation record {}: {error}", path.display()))?;
-    let mut id: Option<String> = None;
+#[derive(Clone, Debug)]
+struct CalculationRecord {
+    calculator_id: String,
+    inputs: Vec<String>,
+    formula_version: Option<String>,
+    angle_mode: Option<AngleMode>,
+    /// `None` means an older export predates the constant snapshot. `Some`
+    /// (including an empty vector) is an explicit snapshot from the export.
+    custom_constants: Option<Vec<(String, f64)>>,
+}
+
+fn read_calculation_record(path: &std::path::Path) -> Result<CalculationRecord, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        format!(
+            "Could not read calculation record {}: {error}",
+            path.display()
+        )
+    })?;
+    let mut calculator_id: Option<String> = None;
     let mut inputs = Vec::new();
+    let mut formula_version = None;
+    let mut angle_mode = None;
+    let mut custom_constants: Option<Vec<(String, f64)>> = None;
     for line in text.lines() {
         if let Some(value) = line.strip_prefix("record_calculator_id=") {
-            id = Some(value.trim().to_string());
+            calculator_id = Some(value.trim().to_string());
         } else if let Some(value) = line.strip_prefix("record_input=") {
             inputs.push(unescape_record_value(value));
+        } else if let Some(value) = line.strip_prefix("record_formula_version=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                formula_version = Some(value.to_string());
+            }
+        } else if let Some(value) = line.strip_prefix("Formula version: CalcDex registry ") {
+            let value = value.trim();
+            if formula_version.is_none() && !value.is_empty() {
+                formula_version = Some(value.to_string());
+            }
+        } else if let Some(value) = line.strip_prefix("record_angle_mode=") {
+            angle_mode = match value.trim().to_ascii_lowercase().as_str() {
+                "degrees" => Some(AngleMode::Degrees),
+                "radians" => Some(AngleMode::Radians),
+                other => {
+                    return Err(format!(
+                        "{} has an invalid record_angle_mode '{other}'.",
+                        path.display()
+                    ));
+                }
+            };
+        } else if let Some(value) = line.strip_prefix("record_custom_constants=") {
+            if value.trim().eq_ignore_ascii_case("true") {
+                custom_constants.get_or_insert_with(Vec::new);
+            } else {
+                return Err(format!(
+                    "{} has an invalid record_custom_constants marker.",
+                    path.display()
+                ));
+            }
+        } else if let Some(value) = line.strip_prefix("record_constant=") {
+            let Some((name, raw_value)) = value.split_once('=') else {
+                return Err(format!(
+                    "{} has a malformed record_constant line.",
+                    path.display()
+                ));
+            };
+            let name = validate_constant_name(name).map_err(|error| {
+                format!(
+                    "{} has an invalid saved constant '{name}': {error}",
+                    path.display()
+                )
+            })?;
+            let value = raw_value.trim().parse::<f64>().map_err(|_| {
+                format!(
+                    "{} has a non-numeric saved value for constant '{name}'.",
+                    path.display()
+                )
+            })?;
+            if !value.is_finite() {
+                return Err(format!(
+                    "{} has a non-finite saved value for constant '{name}'.",
+                    path.display()
+                ));
+            }
+            custom_constants
+                .get_or_insert_with(Vec::new)
+                .push((name, value));
         }
     }
-    let Some(id) = id else {
+    let Some(calculator_id) = calculator_id else {
         return Err(format!(
             "{} is not a CalcDex calculation record (record_calculator_id is missing).",
             path.display()
@@ -272,16 +348,62 @@ fn read_calculation_record(path: &std::path::Path) -> Result<(String, Vec<String
             path.display()
         ));
     }
-    Ok((id, inputs))
+    Ok(CalculationRecord {
+        calculator_id,
+        inputs,
+        formula_version,
+        angle_mode,
+        custom_constants,
+    })
 }
 
-fn run_calculation_record(calc: &Calc, inputs: &[String]) -> Result<(Vec<f64>, String), String> {
+fn record_warning(record: &CalculationRecord, calc: &Calc) -> Option<String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let mut warnings = Vec::new();
+    match record.formula_version.as_deref() {
+        Some(saved) if saved != current => warnings.push(format!(
+            "the record was saved with formula version {saved}, but this build uses {current}; replay uses the current formulas"
+        )),
+        None => warnings.push(
+            "the record has no formula-version marker; replay uses the current formulas"
+                .to_string(),
+        ),
+        _ => {}
+    }
+    if record.angle_mode.is_none() {
+        warnings.push("the record has no saved angle-mode marker; replay uses degrees".to_string());
+    }
+    if calc.text_run.is_some() && record.custom_constants.is_none() {
+        warnings.push(
+            "the record predates saved custom constants; the current settings constants are used"
+                .to_string(),
+        );
+    }
+    if warnings.is_empty() {
+        None
+    } else {
+        Some(format!("Replay warning: {}.", warnings.join("; ")))
+    }
+}
+
+fn run_calculation_record(
+    calc: &Calc,
+    record: &CalculationRecord,
+    fallback_constants: &[(String, f64)],
+) -> Result<(Vec<f64>, String), String> {
+    set_custom_constants(
+        record
+            .custom_constants
+            .clone()
+            .unwrap_or_else(|| fallback_constants.to_vec()),
+    );
     if calc.text_run.is_some() {
-        let text = inputs.join(" ");
-        let out = run_text_calc(calc.id, &text, true)?;
+        let text = record.inputs.join(" ");
+        let degrees = record.angle_mode.unwrap_or(AngleMode::Degrees) == AngleMode::Degrees;
+        let out = run_text_calc(calc.id, &text, degrees)?;
         return Ok((Vec::new(), out));
     }
-    let nums = expand_args(calc, inputs)?;
+    let nums = expand_args(calc, &record.inputs)?;
     let out = run_calc(calc.id, &nums)?;
     Ok((nums, out))
 }
@@ -300,18 +422,33 @@ fn cli_reopen(
     json: bool,
     stateless: bool,
 ) -> i32 {
-    let (id, inputs) = match read_calculation_record(std::path::Path::new(path)) {
+    let record = match read_calculation_record(std::path::Path::new(path)) {
         Ok(record) => record,
         Err(error) => return discovery_error(json, &error),
     };
-    let Some(calc) = calcs.iter().find(|calc| calc.id == id) else {
-        return discovery_error(json, &format!("The calculation record names unknown calculator '{id}'."));
+    let Some(calc) = calcs.iter().find(|calc| calc.id == record.calculator_id) else {
+        return discovery_error(
+            json,
+            &format!(
+                "The calculation record names unknown calculator '{}'.",
+                record.calculator_id
+            ),
+        );
     };
+    let fallback_constants = custom_constants();
+    let warning = record_warning(&record, calc);
     if calc.text_run.is_some() {
+        set_custom_constants(
+            record
+                .custom_constants
+                .clone()
+                .unwrap_or_else(|| fallback_constants.clone()),
+        );
+        let degrees = record.angle_mode.unwrap_or(AngleMode::Degrees) == AngleMode::Degrees;
         return cli_run_text(
             calc.id,
-            &inputs.join(" "),
-            true,
+            &record.inputs.join(" "),
+            degrees,
             display,
             copy_format,
             spec,
@@ -321,9 +458,10 @@ fn cli_reopen(
             reveal,
             json,
             stateless,
+            warning.as_deref(),
         );
     }
-    let (nums, out) = match run_calculation_record(calc, &inputs) {
+    let (nums, out) = match run_calculation_record(calc, &record, &fallback_constants) {
         Ok(result) => result,
         Err(error) => return cli_failure(json, 1, &error),
     };
@@ -337,10 +475,12 @@ fn cli_reopen(
         steps_deeper,
         check_ans,
         export_path,
-        &inputs,
+        &record.inputs,
         demo,
         reveal,
         json,
+        warning.as_deref(),
+        record.angle_mode.unwrap_or(AngleMode::Degrees),
     );
     if !stateless {
         let _ = append_history(make_entry(calc, &nums, &out));
@@ -358,16 +498,24 @@ fn cli_compare_records(
     json: bool,
 ) -> i32 {
     let paths = [first, second];
+    let fallback_constants = custom_constants();
     let mut cases = Vec::new();
     for path in paths {
-        let (id, inputs) = match read_calculation_record(std::path::Path::new(path)) {
+        let record = match read_calculation_record(std::path::Path::new(path)) {
             Ok(record) => record,
             Err(error) => return discovery_error(json, &error),
         };
-        let Some(calc) = calcs.iter().find(|calc| calc.id == id) else {
-            return discovery_error(json, &format!("The calculation record names unknown calculator '{id}'."));
+        let Some(calc) = calcs.iter().find(|calc| calc.id == record.calculator_id) else {
+            return discovery_error(
+                json,
+                &format!(
+                    "The calculation record names unknown calculator '{}'.",
+                    record.calculator_id
+                ),
+            );
         };
-        let (nums, output) = match run_calculation_record(calc, &inputs) {
+        let warning = record_warning(&record, calc);
+        let (nums, output) = match run_calculation_record(calc, &record, &fallback_constants) {
             Ok(result) => result,
             Err(error) => return cli_failure(json, 1, &error),
         };
@@ -380,25 +528,33 @@ fn cli_compare_records(
         } else {
             output
         };
-        cases.push((calc.id, inputs, nums, shown));
+        cases.push((calc.id, record.inputs, nums, shown, warning));
     }
     if json {
         let rows = cases
             .iter()
-            .map(|(id, inputs, nums, output)| {
+            .map(|(id, inputs, nums, output, warning)| {
                 let inputs_json = if nums.is_empty() {
                     format!("\"input\":{}", quoted_json(&inputs.join(" ")))
                 } else {
                     format!(
                         "\"inputs\":[{}]",
-                        nums.iter().map(|value| json_number(*value)).collect::<Vec<_>>().join(",")
+                        nums.iter()
+                            .map(|value| json_number(*value))
+                            .collect::<Vec<_>>()
+                            .join(",")
                     )
                 };
+                let warning_json = warning
+                    .as_deref()
+                    .map(|value| format!(",\"warning\":{}", quoted_json(value)))
+                    .unwrap_or_default();
                 format!(
-                    "{{\"calculator\":{},{} ,\"result\":{}}}",
+                    "{{\"calculator\":{},{} ,\"result\":{}{}}}",
                     quoted_json(id),
                     inputs_json,
-                    quoted_json(output)
+                    quoted_json(output),
+                    warning_json
                 )
             })
             .collect::<Vec<_>>()
@@ -406,9 +562,12 @@ fn cli_compare_records(
         println!("{{\"ok\":true,\"compare\":[{rows}]}}");
     } else {
         println!("CalcDex comparison — both cases were recomputed from their saved inputs:\n");
-        for (number, (id, inputs, _nums, output)) in cases.iter().enumerate() {
+        for (number, (id, inputs, _nums, output, warning)) in cases.iter().enumerate() {
             println!("Case {} — {}", number + 1, id);
             println!("  Inputs: {}", inputs.join(", "));
+            if let Some(warning) = warning {
+                eprintln!("{warning}");
+            }
             println!("  Result: {}\n", output);
         }
     }
@@ -522,7 +681,9 @@ fn cli(args: &[String]) -> i32 {
                 // --spec-result RESULT UNIT MIN MAX).
                 let legacy_min = args.get(i + 1).and_then(|v| v.parse::<f64>().ok());
                 let legacy_max = args.get(i + 2).and_then(|v| v.parse::<f64>().ok());
-                if flag == "--spec" && matches!((legacy_min, legacy_max), (Some(a), Some(b)) if a <= b) {
+                if flag == "--spec"
+                    && matches!((legacy_min, legacy_max), (Some(a), Some(b)) if a <= b)
+                {
                     spec = Some(CliSpec::legacy(legacy_min.unwrap(), legacy_max.unwrap()));
                     take = 3;
                 } else {
@@ -532,7 +693,9 @@ fn cli(args: &[String]) -> i32 {
                     let max = args.get(i + 4).and_then(|v| v.parse::<f64>().ok());
                     match (label, unit, min, max) {
                         (Some(label), Some(unit), Some(min), Some(max))
-                            if !label.trim().is_empty() && !unit.trim().is_empty() && min <= max =>
+                            if !label.trim().is_empty()
+                                && !unit.trim().is_empty()
+                                && min <= max =>
                         {
                             spec = Some(CliSpec {
                                 label: Some(label),
@@ -728,7 +891,10 @@ fn cli(args: &[String]) -> i32 {
     }
     if args[0] == "--reopen" || args[0] == "reopen" {
         let Some(path) = args.get(1) else {
-            return discovery_error(json, "Usage: CalcDex --reopen <exported-calculation.txt> — use a file made by --export.");
+            return discovery_error(
+                json,
+                "Usage: CalcDex --reopen <exported-calculation.txt> — use a file made by --export.",
+            );
         };
         return cli_reopen(
             path,
@@ -1596,6 +1762,7 @@ set open <file>              list a set file's problems (never answers)
             reveal,
             json,
             stateless,
+            None,
         );
     }
     let id = &args[0];
@@ -1648,6 +1815,7 @@ set open <file>              list a set file's problems (never answers)
             reveal,
             json,
             stateless,
+            None,
         );
     }
     // <id> --practice --seed N [--answer X] (v0.5.0 item #15):
@@ -1747,6 +1915,8 @@ set open <file>              list a set file's problems (never answers)
                     demo,
                     reveal,
                     json,
+                    None,
+                    AngleMode::Degrees,
                 );
                 if !stateless {
                     let entry = make_entry(calc, &nums, &out);
@@ -1888,6 +2058,8 @@ set open <file>              list a set file's problems (never answers)
                 demo,
                 reveal,
                 json,
+                None,
+                AngleMode::Degrees,
             );
             if !stateless {
                 let entry = make_entry(calc, &nums, &out);
@@ -1947,6 +2119,12 @@ fn json_number(value: f64) -> String {
 
 fn quoted_json(text: &str) -> String {
     format!("\"{}\"", json_escape(text))
+}
+
+fn warning_json_field(warning: Option<&str>) -> String {
+    warning
+        .map(|value| format!(",\"warning\":{}", quoted_json(value)))
+        .unwrap_or_default()
 }
 
 fn discovery_error(json: bool, message: &str) -> i32 {
@@ -2539,23 +2717,39 @@ fn cli_note_run(calc: &Calc, nums: &[f64]) {
     let _ = save_settings_file(&settings);
 }
 
-fn spec_verdicts_for(
-    calc: &Calc,
-    nums: &[f64],
-    output: &str,
+fn spec_verdicts_from_measurements(
+    measurements: &[SpecMeasurement],
     spec: &CliSpec,
 ) -> Result<Vec<SpecVerdict>, String> {
     if let Some(target) = spec.target() {
         spec_check_measurements(
-            &spec_measurements_for_calc(calc, nums, output),
+            measurements,
             &target.label,
             &target.unit,
             target.min,
             target.max,
         )
     } else {
-        Ok(calcdex::rigour::spec_check(output, spec.min, spec.max))
+        Ok(calcdex::rigour::spec_check_measurements_all(
+            measurements,
+            spec.min,
+            spec.max,
+        ))
     }
+}
+
+fn spec_verdicts_for(
+    calc: &Calc,
+    nums: &[f64],
+    output: &str,
+    spec: &CliSpec,
+    text_context: Option<(&str, bool)>,
+) -> Result<Vec<SpecVerdict>, String> {
+    let measurements = match text_context {
+        Some((text, degrees)) => spec_measurements_for_text(calc, text, degrees, output),
+        None => spec_measurements_for_calc(calc, nums, output),
+    };
+    spec_verdicts_from_measurements(&measurements, spec)
 }
 
 fn spec_lines_for(
@@ -2563,8 +2757,9 @@ fn spec_lines_for(
     nums: &[f64],
     output: &str,
     spec: &CliSpec,
+    text_context: Option<(&str, bool)>,
 ) -> Result<Vec<String>, String> {
-    spec_verdicts_for(calc, nums, output, spec).map(|verdicts| {
+    spec_verdicts_for(calc, nums, output, spec, text_context).map(|verdicts| {
         verdicts
             .iter()
             .map(|verdict| {
@@ -2589,8 +2784,9 @@ fn spec_json_field(
     nums: &[f64],
     output: &str,
     spec: &CliSpec,
+    text_context: Option<(&str, bool)>,
 ) -> String {
-    match spec_verdicts_for(calc, nums, output, spec) {
+    match spec_verdicts_for(calc, nums, output, spec, text_context) {
         Ok(verdicts) => {
             let rows = verdicts
                 .iter()
@@ -2653,7 +2849,14 @@ fn cli_after_run(
     demo: bool,
     reveal: bool,
     json: bool,
+    replay_warning: Option<&str>,
+    angle_mode: AngleMode,
 ) -> i32 {
+    if !json {
+        if let Some(warning) = replay_warning {
+            eprintln!("{warning}");
+        }
+    }
     if json {
         // --json: one machine-readable object on stdout; the
         // human decorations (display annotation, spec verdicts,
@@ -2670,16 +2873,17 @@ fn cli_after_run(
             String::new()
         } else {
             spec.as_ref()
-                .map(|request| spec_json_field(calc, nums, out, request))
+                .map(|request| spec_json_field(calc, nums, out, request, None))
                 .unwrap_or_default()
         };
+        let json_extra = format!("{}{}", spec_field, warning_json_field(replay_warning));
         println!(
             "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"inputs\":[{}],\"result\":\"{}\"{}}}",
             json_escape(calc.id),
             json_escape(calc.name),
             inputs.join(","),
             json_escape(&shown),
-            spec_field
+            json_extra
         );
         if let Some(path) = export_path {
             // Demo mode must apply to the side-effect file too. The
@@ -2694,10 +2898,18 @@ fn cli_after_run(
             } else {
                 out.to_string()
             };
+            let constants = custom_constants();
             let text = if demo && !reveal {
-                solution_text(calc, nums, &export_result, false)
+                solution_text_with_context(
+                    calc,
+                    nums,
+                    &export_result,
+                    false,
+                    angle_mode,
+                    &constants,
+                )
             } else {
-                solution_text(calc, nums, out, steps_deeper)
+                solution_text_with_context(calc, nums, out, steps_deeper, angle_mode, &constants)
             };
             return match std::fs::write(path, text) {
                 Ok(()) => 0,
@@ -2717,7 +2929,15 @@ fn cli_after_run(
         }
         println!("(Demonstration mode: result values are hidden — add --reveal to show them. The calculation log stores the real result.)");
         if let Some(path) = export_path {
-            let text = solution_text(calc, nums, &mask_result_text(out, nums), false);
+            let constants = custom_constants();
+            let text = solution_text_with_context(
+                calc,
+                nums,
+                &mask_result_text(out, nums),
+                false,
+                angle_mode,
+                &constants,
+            );
             return match std::fs::write(path, text) {
                 Ok(()) => {
                     println!("Worked solution (answers hidden) written to {path}.");
@@ -2734,7 +2954,7 @@ fn cli_after_run(
     if steps_deeper {
         println!("{}", deeper_steps(calc, nums, out));
         if let Some(request) = spec.as_ref() {
-            match spec_lines_for(calc, nums, out, request) {
+            match spec_lines_for(calc, nums, out, request, None) {
                 Ok(lines) => {
                     for line in lines {
                         println!("{line}");
@@ -2744,7 +2964,16 @@ fn cli_after_run(
             }
         }
     } else {
-        cli_print(calc, nums, out, display, copy_format, spec, auto_inputs);
+        cli_print(
+            calc,
+            nums,
+            out,
+            display,
+            copy_format,
+            spec,
+            auto_inputs,
+            None,
+        );
     }
     if display.mode == DisplayMode::Exact && copy_format.is_none() {
         println!("{}", exact_line(calc, nums));
@@ -2756,7 +2985,9 @@ fn cli_after_run(
         }
     }
     if let Some(path) = export_path {
-        let text = solution_text(calc, nums, out, steps_deeper);
+        let constants = custom_constants();
+        let text =
+            solution_text_with_context(calc, nums, out, steps_deeper, angle_mode, &constants);
         return match std::fs::write(path, text) {
             Ok(()) => {
                 println!("Worked solution written to {path}.");
@@ -2784,6 +3015,7 @@ fn cli_print(
     copy_format: Option<CopyFormat>,
     spec: &Option<CliSpec>,
     auto_inputs: &[String],
+    text_context: Option<(&str, bool)>,
 ) {
     match copy_format {
         Some(f) => println!("{}", format_copy(out, f)),
@@ -2796,7 +3028,7 @@ fn cli_print(
         }
     }
     if let Some(request) = spec.as_ref() {
-        match spec_lines_for(calc, nums, out, request) {
+        match spec_lines_for(calc, nums, out, request, text_context) {
             Ok(lines) => {
                 for line in lines {
                     println!("{line}");
@@ -2823,11 +3055,24 @@ fn cli_run_text(
     reveal: bool,
     json: bool,
     stateless: bool,
+    replay_warning: Option<&str>,
 ) -> i32 {
     let Some(calc) = all_calcs().into_iter().find(|c| c.id == id) else {
         eprintln!("No calculator called '{id}'.");
         return 2;
     };
+    let angle_mode = if degrees {
+        AngleMode::Degrees
+    } else {
+        AngleMode::Radians
+    };
+    let saved_constants = custom_constants();
+    let warning_field = warning_json_field(replay_warning);
+    if !json {
+        if let Some(warning) = replay_warning {
+            eprintln!("{warning}");
+        }
+    }
     match run_text_calc(id, text, degrees) {
         Ok(out) => {
             if demo && !reveal {
@@ -2839,11 +3084,12 @@ fn cli_run_text(
                 let masked = mask_result_text(&out, &[]);
                 if json {
                     println!(
-                        "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"input\":\"{}\",\"result\":\"{}\"}}",
+                        "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"input\":\"{}\",\"result\":\"{}\"{}}}",
                         json_escape(calc.id),
                         json_escape(calc.name),
                         json_escape(text),
-                        json_escape(&masked)
+                        json_escape(&masked),
+                        warning_field
                     );
                 } else {
                     println!("{masked}");
@@ -2851,7 +3097,13 @@ fn cli_run_text(
                 }
                 let mut rc = 0;
                 if let Some(path) = export_path {
-                    let text_out = solution_text_for_text(calc.name, text, &masked);
+                    let text_out = solution_text_for_text_with_context(
+                        calc.name,
+                        text,
+                        &masked,
+                        angle_mode,
+                        &saved_constants,
+                    );
                     match std::fs::write(path, text_out) {
                         Ok(()) => println!("Worked solution (answers hidden) written to {path}."),
                         Err(e) => {
@@ -2872,18 +3124,30 @@ fn cli_run_text(
                 // skipped, the export + log still happen below.
                 let spec_field = spec
                     .as_ref()
-                    .map(|request| spec_json_field(&calc, &[], &out, request))
+                    .map(|request| {
+                        spec_json_field(&calc, &[], &out, request, Some((text, degrees)))
+                    })
                     .unwrap_or_default();
                 println!(
-                    "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"input\":\"{}\",\"result\":\"{}\"{}}}",
+                    "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"input\":\"{}\",\"result\":\"{}\"{}{}}}",
                     json_escape(calc.id),
                     json_escape(calc.name),
                     json_escape(text),
                     json_escape(&out),
-                    spec_field
+                    spec_field,
+                    warning_field
                 );
             } else {
-                cli_print(&calc, &[], &out, display, copy_format, spec, &[]);
+                cli_print(
+                    &calc,
+                    &[],
+                    &out,
+                    display,
+                    copy_format,
+                    spec,
+                    &[],
+                    Some((text, degrees)),
+                );
                 if display.mode == DisplayMode::Exact && copy_format.is_none() {
                     let mode = if degrees {
                         AngleMode::Degrees
@@ -2900,7 +3164,13 @@ fn cli_run_text(
                 }
             }
             if let Some(path) = export_path {
-                let text_out = solution_text_for_text(calc.name, text, &out);
+                let text_out = solution_text_for_text_with_context(
+                    calc.name,
+                    text,
+                    &out,
+                    angle_mode,
+                    &saved_constants,
+                );
                 match std::fs::write(path, text_out) {
                     Ok(()) => println!("Worked solution written to {path}."),
                     Err(e) => {
@@ -4394,12 +4664,7 @@ fn tip_sel_value(
 
 /// A calculator chip in the centre strip (custom fill/stroke), with
 /// a mandatory tooltip.
-fn tip_chip(
-    ui: &mut egui::Ui,
-    name: &str,
-    selected: bool,
-    details: &str,
-) -> egui::Response {
+fn tip_chip(ui: &mut egui::Ui, name: &str, selected: bool, details: &str) -> egui::Response {
     let btn = egui::Button::new(
         egui::RichText::new(name)
             .color(if selected { GREEN } else { TEXT })
@@ -4414,8 +4679,7 @@ fn tip_chip(
             egui::Color32::from_rgb(0x26, 0x26, 0x26)
         },
     ));
-    ui.add(btn)
-        .on_hover_text(format!("Open {name}\n{details}"))
+    ui.add(btn).on_hover_text(format!("Open {name}\n{details}"))
 }
 
 impl eframe::App for App {
@@ -4864,24 +5128,22 @@ impl eframe::App for App {
         // keeps a workable share of the zoomed (logically smaller)
         // window and all three panes stay on screen together.
         let proj = self.settings.projection;
-        let search_preview = search_ranked(&self.calcs, &self.search)
-            .first()
-            .map(|idx| {
-                let calc = &self.calcs[*idx];
-                let inputs = if calc.text_run.is_some() {
-                    "expression text".to_string()
-                } else if calc.inputs.is_empty() {
-                    "none".to_string()
-                } else {
-                    calc.inputs.join(", ")
-                };
-                let sample = if calc.text_run.is_some() {
-                    calc.example_text.to_string()
-                } else {
-                    display_tokens(calc, calc.example).join(", ")
-                };
-                (calc.name, calc.desc, inputs, sample)
-            });
+        let search_preview = search_ranked(&self.calcs, &self.search).first().map(|idx| {
+            let calc = &self.calcs[*idx];
+            let inputs = if calc.text_run.is_some() {
+                "expression text".to_string()
+            } else if calc.inputs.is_empty() {
+                "none".to_string()
+            } else {
+                calc.inputs.join(", ")
+            };
+            let sample = if calc.text_run.is_some() {
+                calc.example_text.to_string()
+            } else {
+                display_tokens(calc, calc.example).join(", ")
+            };
+            (calc.name, calc.desc, inputs, sample)
+        });
         egui::SidePanel::left("modes")
             .resizable(true)
             .default_width(if proj { 150.0 } else { 178.0 })
@@ -5163,9 +5425,8 @@ impl eframe::App for App {
                 Err(error) => {
                     // Restore validates the backup before writing. Do
                     // not replace the in-memory log when it refuses.
-                    self.log_view.status_msg = format!(
-                        "Restore refused: {error}. The current calculation log was kept."
-                    );
+                    self.log_view.status_msg =
+                        format!("Restore refused: {error}. The current calculation log was kept.");
                 }
             }
             self.backup_exists = history_backup_exists();
@@ -5901,18 +6162,28 @@ impl App {
                 } else {
                     self.output.clone()
                 };
+                let constants = self.settings.constants.clone();
                 let text = if self.calcs[idx].text_run.is_some() {
-                    solution_text_for_text(
+                    let mode = if self.expr_degrees {
+                        AngleMode::Degrees
+                    } else {
+                        AngleMode::Radians
+                    };
+                    solution_text_for_text_with_context(
                         self.calcs[idx].name,
                         &self.list_input.clone(),
                         &out_for_export,
+                        mode,
+                        &constants,
                     )
                 } else {
-                    solution_text(
+                    solution_text_with_context(
                         &self.calcs[idx],
                         &self.last_args.clone(),
                         &out_for_export,
                         self.settings.steps_deeper,
+                        AngleMode::Degrees,
+                        &constants,
                     )
                 };
                 let path = self.export_path.trim().to_string();
@@ -6744,7 +7015,19 @@ impl App {
         ui.add_space(4.0);
         let selected_measurements: Vec<SpecMeasurement> = self
             .selected
-            .map(|idx| spec_measurements_for_calc(&self.calcs[idx], &self.last_args, &self.output))
+            .map(|idx| {
+                let calc = &self.calcs[idx];
+                if calc.text_run.is_some() {
+                    spec_measurements_for_text(
+                        calc,
+                        &self.list_input,
+                        self.expr_degrees,
+                        &self.output,
+                    )
+                } else {
+                    spec_measurements_for_calc(calc, &self.last_args, &self.output)
+                }
+            })
             .unwrap_or_default();
         if !selected_measurements.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -6761,8 +7044,7 @@ impl App {
                     };
                     if tip_sel(
                         ui,
-                        self.spec_result == measurement.label
-                            && self.spec_unit == measurement.unit,
+                        self.spec_result == measurement.label && self.spec_unit == measurement.unit,
                         egui::RichText::new(caption),
                         "Choose exactly this result and unit for the specification check",
                     )

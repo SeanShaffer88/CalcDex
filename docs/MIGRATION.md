@@ -16,6 +16,18 @@ If the copy cannot be read or written, the launcher leaves the old files
 untouched and CalcDex reports the reason; back up both folders before
 retrying.
 
+The real package-to-package acceptance test is
+`packaging/test-paf-upgrade.ps1`. On Windows it runs an older `.paf.exe`,
+creates settings and a history entry through that installed launcher's CLI,
+runs the newer `.paf.exe` over the same installation, and verifies both
+files byte-for-byte and through the new launcher. The manually dispatched
+`PortableApps upgrade` workflow accepts URLs for the two packages and runs
+that script on `windows-latest`. A successful package build or preflight is
+not a substitute for this upgrade test. The test also does **not** claim to
+fix the separate intermittent migration-cleanup failure; a cleanup warning
+is reported independently and the failed test directory is retained for
+inspection.
+
 ## v0.9.0 — files moved beside the program
 
 Before 0.9.0, CalcDex kept its files in

@@ -961,18 +961,58 @@ pub fn deeper_steps(calc: &Calc, args: &[f64], output: &str) -> String {
     )
 }
 
+fn angle_mode_name(mode: AngleMode) -> &'static str {
+    match mode {
+        AngleMode::Degrees => "degrees",
+        AngleMode::Radians => "radians",
+    }
+}
+
 /// The plain-text worked solution written by EXPORT SOLUTION
 /// (#18) — the same text from the window button and --export.
+/// This compatibility wrapper records a numeric run with the default
+/// degrees mode and no custom constants; callers with expression context
+/// should use `solution_text_with_context`.
 pub fn solution_text(calc: &Calc, args: &[f64], output: &str, deeper: bool) -> String {
+    solution_text_with_context(calc, args, output, deeper, AngleMode::Degrees, &[])
+}
+
+/// Export a calculation together with the context needed to replay it.
+/// The explicit record_* lines are intentionally simple so older CalcDex
+/// versions can still display the worksheet while newer versions can
+/// restore angle mode, custom constants and formula-version provenance.
+pub fn solution_text_with_context(
+    calc: &Calc,
+    args: &[f64],
+    output: &str,
+    deeper: bool,
+    angle_mode: AngleMode,
+    custom_constants: &[(String, f64)],
+) -> String {
     let fields = crate::meta::display_fields(calc);
     let toks = display_tokens(calc, args);
     let mut s = String::new();
     s.push_str(&format!("{} — worked solution (CalcDex)\n\n", calc.name));
-    s.push_str(&format!("Formula version: CalcDex registry {}\n", env!("CARGO_PKG_VERSION")));
+    s.push_str(&format!(
+        "Formula version: CalcDex registry {}\n",
+        env!("CARGO_PKG_VERSION")
+    ));
     s.push_str(&format!("Calculator id: {}\n", calc.id));
     s.push_str(&format!("Formula: {}\n", formula_for(calc)));
     s.push_str(&format!("Assumptions and scope: {}\n", calc.desc));
     s.push_str("\nRecord (reopen with CalcDex --reopen):\n");
+    s.push_str(&format!(
+        "record_formula_version={}\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+    s.push_str(&format!(
+        "record_angle_mode={}\n",
+        angle_mode_name(angle_mode)
+    ));
+    s.push_str("record_custom_constants=true\n");
+    for (name, value) in custom_constants {
+        s.push_str(&format!("record_constant={name}={}\n", value));
+    }
     s.push_str(&format!("record_calculator_id={}\n", calc.id));
     for token in &toks {
         s.push_str(&format!("record_input={}\n", token.replace('\n', "\\n")));
@@ -1006,16 +1046,34 @@ pub fn solution_text(calc: &Calc, args: &[f64], output: &str, deeper: bool) -> S
 }
 
 /// The worked solution for a text (expression) run (#18).
+/// Compatibility wrapper for callers that do not have expression context.
 pub fn solution_text_for_text(name: &str, text: &str, output: &str) -> String {
+    solution_text_for_text_with_context(name, text, output, AngleMode::Degrees, &[])
+}
+
+/// Export an expression with its angle mode and custom-constant snapshot.
+pub fn solution_text_for_text_with_context(
+    name: &str,
+    text: &str,
+    output: &str,
+    angle_mode: AngleMode,
+    custom_constants: &[(String, f64)],
+) -> String {
     let id = if name == "Expression Calculator" {
         "expression-calculator"
     } else {
         "text-calculator"
     };
     let record_text = text.replace('\\', "\\\\").replace('\n', "\\n");
+    let constants = custom_constants
+        .iter()
+        .map(|(name, value)| format!("record_constant={name}={value}\n"))
+        .collect::<String>();
     format!(
-        "{name} — worked solution (CalcDex)\n\nFormula version: CalcDex registry {}\nCalculator id: {id}\nAssumptions and scope: the expression is evaluated exactly as entered, with the selected angle mode.\n\nRecord (reopen with CalcDex --reopen):\nrecord_calculator_id={id}\nrecord_input={record_text}\n\nExpression: {text}\n\nResults (full precision):\n\nWorking and result:\n{output}\n",
-        env!("CARGO_PKG_VERSION")
+        "{name} — worked solution (CalcDex)\n\nFormula version: CalcDex registry {}\nCalculator id: {id}\nAssumptions and scope: the expression is evaluated exactly as entered, with the selected angle mode.\n\nRecord (reopen with CalcDex --reopen):\nrecord_formula_version={}\nrecord_angle_mode={}\nrecord_custom_constants=true\n{constants}record_calculator_id={id}\nrecord_input={record_text}\n\nExpression: {text}\n\nResults (full precision):\n\nWorking and result:\n{output}\n",
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_VERSION"),
+        angle_mode_name(angle_mode),
     )
 }
 
