@@ -88,7 +88,9 @@ function Start-TestPortableAppsPlatform([string]$installRoot) {
         throw "The Windows runner has no Windows resource compiler and C# compiler for the test-only PortableApps platform stand-in (rc=$rc, csc=$csc)."
     }
 
-    $platformDir = Join-Path $installRoot 'PortableApps\PortableApps.com'
+    # The PAF installer looks for this marker directly below the
+    # /DESTINATION= directory: <destination>\PortableApps.com\.
+    $platformDir = Join-Path $installRoot 'PortableApps.com'
     $buildDir = Join-Path $platformDir 'test-platform-build'
     New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
     $stub = Join-Path $platformDir 'PortableAppsPlatform.exe'
