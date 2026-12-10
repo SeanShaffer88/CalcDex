@@ -61,6 +61,14 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw "CalcDex executable does not exist: $ExePath"
 }
 
+$transcriptPath = Join-Path (Get-Location) 'gui-acceptance-transcript.txt'
+$transcriptStarted = $false
+try {
+    Start-Transcript -Path $transcriptPath -Force | Out-Null
+    $transcriptStarted = $true
+} catch {
+    Write-Warning "Could not start the GUI acceptance transcript: $($_.Exception.Message)"
+}
 $data = Join-Path $env:TEMP "calcdex-gui-acceptance-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $data | Out-Null
 $oldData = $env:CALCDEX_DATA_DIR
@@ -185,4 +193,7 @@ finally {
         $env:CALCDEX_DATA_DIR = $oldData
     }
     Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue
+    if ($transcriptStarted) {
+        Stop-Transcript | Out-Null
+    }
 }
