@@ -61,5 +61,11 @@ jobs:
             Get-Content -LiteralPath $path -Tail 200 | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
           } else {
-            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'The upgrade script did not create its transcript.'
+            $message = 'The upgrade script did not create its transcript.'
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message
+            Write-Output "::error file=packaging/test-paf-upgrade.ps1,line=1,title=PortableApps upgrade diagnostic::$message"
+          }
+          if (Test-Path -LiteralPath $path) {
+            $message = ((Get-Content -LiteralPath $path -Raw) -replace '\r?\n', ' | ')
+            Write-Output "::error file=packaging/test-paf-upgrade.ps1,line=1,title=PortableApps upgrade diagnostic::$message"
           }
