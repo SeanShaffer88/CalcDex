@@ -1025,6 +1025,11 @@ enum Tok {
     /// before it. Only the uncertainty evaluator consumes it; the
     /// plain parser treats it as unexpected input.
     PlusMinus,
+    /// The `->` conversion arrow (v0.10.0): separates an
+    /// expression from its display-unit target. Only the
+    /// quantity evaluator consumes it; the plain and uncertainty
+    /// parsers treat it as unexpected trailing input.
+    Arrow,
 }
 
 #[derive(Clone, Debug)]
@@ -1043,6 +1048,38 @@ fn tokenize(src: &str) -> Result<Vec<Token>, String> {
         let pos = i + 1;
         if ch.is_whitespace() {
             i += 1;
+            continue;
+        }
+        // `->` is one token in the quantity path (v0.10.0). A
+        // spaced `- >` is not the arrow and still errors at `>`.
+        if ch == '-' && i + 1 < chars.len() && chars[i + 1] == '>' {
+            toks.push(Token {
+                tok: Tok::Arrow,
+                pos,
+            });
+            i += 2;
+            continue;
+        }
+        // The degree sign (v0.10.0): `°` alone is the angle unit,
+        // and `°C` / `°F` are temperature units. The sign and its
+        // letters form one identifier so the unit machinery sees
+        // a single name.
+        if ch == '\u{b0}' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_alphabetic() {
+                j += 1;
+            }
+            let letters: String = chars[i + 1..j].iter().collect();
+            let name = if letters.is_empty() {
+                "\u{b0}".to_string()
+            } else {
+                format!("\u{b0}{}", letters.to_ascii_lowercase())
+            };
+            toks.push(Token {
+                tok: Tok::Ident(name),
+                pos,
+            });
+            i = j;
             continue;
         }
         if ch.is_ascii_digit()
@@ -1825,6 +1862,23 @@ static UNITS: &[Unit] = &[
         factor: 0.01,
     },
     Unit {
+        aliases: &["nm", "nanometre", "nanometres", "nanometer", "nanometers"],
+        dim: "length",
+        factor: 1.0e-9,
+    },
+    Unit {
+        aliases: &[
+            "\u{b5}m",
+            "um",
+            "micrometre",
+            "micrometres",
+            "micrometer",
+            "micrometers",
+        ],
+        dim: "length",
+        factor: 1.0e-6,
+    },
+    Unit {
         aliases: &["m", "metre", "metres", "meter", "meters"],
         dim: "length",
         factor: 1.0,
@@ -1891,6 +1945,11 @@ static UNITS: &[Unit] = &[
         factor: 6350.29318,
     },
     // time — canonical second
+    Unit {
+        aliases: &["ns", "nanosecond", "nanoseconds"],
+        dim: "time",
+        factor: 1.0e-9,
+    },
     Unit {
         aliases: &["ms", "millisecond", "milliseconds"],
         dim: "time",
@@ -2544,12 +2603,1008 @@ pub fn parse_field_value(
     parse_quantity_to(t, family, &expected)
 }
 
+// ---------- v0.10.0 unit-aware expressions (Quantity evaluator) ----------
+//
+// A third evaluator beside the plain one (#5) and the uncertainty
+// one (#40). An expression enters this evaluator only when it
+// carries a unit or a `->` target (see `has_units`); every other
+// expression keeps its current path and its current answers.
+//
+// A value here is a quantity: a number stored in SI coherent
+// units, a dimension vector, and a display label for messages.
+// Addition and subtraction demand equal dimensions and refuse
+// in plain words that name both sides. Multiplication and
+// division add and subtract the vectors. `expr -> unit` shows
+// the result in the named unit; with no target the result shows
+// in SI coherent units. Temperatures are affine: a lone
+// temperature may only be converted, never added or multiplied.
+// The test corpus is the Phase 1 brief
+// (goals/calcdex/briefs/unit-expression-corpus.md), 46 cases
+// cross-checked with Numbat 1.24.0.
+
+/// Dimension vector over the SI bases: length, mass, time,
+/// electric current, temperature, amount of substance, luminous
+/// intensity, and one extra slot for angle (CalcDex treats
+/// angle as a named dimension, so `5 m + 90 deg` must fail
+/// while `sin(90 deg)` works). Integer slots only: fractional
+/// dimensions are out of scope for v1, so `sqrt(5 m)` is
+/// refused even though Numbat accepts it (corpus case I09;
+/// DECISIONS.md records the call).
+pub type DimVec = [i32; 8];
+
+const DIM_ZERO: DimVec = [0; 8];
+const DIM_ANGLE: DimVec = [0, 0, 0, 0, 0, 0, 0, 1];
+
+/// The dimension vector of a named dimension in the UNITS table.
+fn dim_vec_for_name(dim: &str) -> Option<DimVec> {
+    let mut v = DIM_ZERO;
+    match dim {
+        "length" => v[0] = 1,
+        "mass" => v[1] = 1,
+        "time" => v[2] = 1,
+        "current" => v[3] = 1,
+        "volume" => v[0] = 3,
+        "area" => v[0] = 2,
+        "speed" => {
+            v[0] = 1;
+            v[2] = -1;
+        }
+        "acceleration" => {
+            v[0] = 1;
+            v[2] = -2;
+        }
+        "force" => {
+            v[0] = 1;
+            v[1] = 1;
+            v[2] = -2;
+        }
+        "energy" => {
+            v[0] = 2;
+            v[1] = 1;
+            v[2] = -2;
+        }
+        "power" => {
+            v[0] = 2;
+            v[1] = 1;
+            v[2] = -3;
+        }
+        "voltage" => {
+            v[0] = 2;
+            v[1] = 1;
+            v[2] = -3;
+            v[3] = -1;
+        }
+        "resistance" => {
+            v[0] = 2;
+            v[1] = 1;
+            v[2] = -3;
+            v[3] = -2;
+        }
+        "frequency" => v[2] = -1,
+        "pressure" => {
+            v[0] = -1;
+            v[1] = 1;
+            v[2] = -2;
+        }
+        "density" => {
+            v[0] = -3;
+            v[1] = 1;
+        }
+        "angle" => v[7] = 1,
+        _ => return None,
+    }
+    Some(v)
+}
+
+/// How many SI coherent units in one of this unit. The UNITS
+/// factor counts the dimension's canonical unit (gram, litre,
+/// degree); this converts that count to the SI coherent basis
+/// (kilogram, cubic metre, radian). Every other dimension's
+/// canonical unit already is the SI coherent unit, and density
+/// is already counted in kg/m^3.
+fn unit_si_factor(u: &Unit) -> f64 {
+    let scale = match u.dim {
+        "mass" | "volume" => 0.001,
+        "angle" => std::f64::consts::PI / 180.0,
+        _ => 1.0,
+    };
+    u.factor * scale
+}
+
+/// The coherent unit string for a dimension vector, built from
+/// the SI base symbols: "m/s", "kg·m^2/s^2", "1/s". An empty
+/// string means dimensionless.
+pub fn dim_unit_string(dim: &DimVec) -> String {
+    const SYMS: [&str; 8] = ["m", "kg", "s", "A", "K", "mol", "cd", "rad"];
+    const ORDER: [usize; 8] = [1, 0, 2, 3, 4, 5, 6, 7];
+    let parts = |want_pos: bool| -> Vec<String> {
+        let mut out = Vec::new();
+        for &slot in &ORDER {
+            let e = dim[slot];
+            if (want_pos && e > 0) || (!want_pos && e < 0) {
+                let a = e.abs();
+                if a == 1 {
+                    out.push(SYMS[slot].to_string());
+                } else {
+                    out.push(format!("{}^{a}", SYMS[slot]));
+                }
+            }
+        }
+        out
+    };
+    let num = parts(true);
+    let den = parts(false);
+    if num.is_empty() && den.is_empty() {
+        return String::new();
+    }
+    if den.is_empty() {
+        return num.join("\u{b7}");
+    }
+    let den_s = den.join("\u{b7}");
+    if num.is_empty() {
+        if den.len() == 1 {
+            return format!("1/{den_s}");
+        }
+        return format!("1/({den_s})");
+    }
+    if den.len() == 1 {
+        format!("{}/{den_s}", num.join("\u{b7}"))
+    } else {
+        format!("{}/({den_s})", num.join("\u{b7}"))
+    }
+}
+
+/// A plain-words name for a dimension vector, for error
+/// messages: the closest named dimension when one matches,
+/// else the coherent unit string itself.
+pub fn dim_name(dim: &DimVec) -> String {
+    if *dim == DIM_ZERO {
+        return "plain number".to_string();
+    }
+    for name in [
+        "length",
+        "mass",
+        "time",
+        "volume",
+        "area",
+        "speed",
+        "acceleration",
+        "force",
+        "energy",
+        "power",
+        "voltage",
+        "current",
+        "resistance",
+        "frequency",
+        "pressure",
+        "density",
+        "angle",
+    ] {
+        if dim_vec_for_name(name) == Some(*dim) {
+            return if name == "current" {
+                "electric current".to_string()
+            } else {
+                name.to_string()
+            };
+        }
+    }
+    dim_unit_string(dim)
+}
+
+/// The dimension vector of a built-in constant, hand-mapped
+/// from the unit string it carries in the CONSTANTS table.
+/// The display string is never parsed at run time.
+fn constant_dim(c: &Constant) -> DimVec {
+    match c.symbol {
+        "c" => [1, 0, -1, 0, 0, 0, 0, 0],
+        "h" | "\u{127}" => [2, 1, -1, 0, 0, 0, 0, 0],
+        "e_charge" => [0, 0, 1, 1, 0, 0, 0, 0],
+        "k_b" => [2, 1, -2, 0, -1, 0, 0, 0],
+        "n_a" => [0, 0, 0, 0, 0, -1, 0, 0],
+        "r" => [2, 1, -2, 0, -1, -1, 0, 0],
+        "g" => [3, 0, -2, 0, 0, 0, 0, 0],
+        "eps0" => [-3, -1, 4, 2, 0, 0, 0, 0],
+        "mu0" => [1, 1, -2, -2, 0, 0, 0, 0],
+        "m_e" | "m_p" | "u" => [0, 1, 0, 0, 0, 0, 0, 0],
+        "faraday" => [0, 0, 1, 1, 0, -1, 0, 0],
+        "sigma" => [0, 1, -3, 0, -4, 0, 0, 0],
+        _ => DIM_ZERO,
+    }
+}
+
+/// One temperature scale. Temperatures are affine — an offset
+/// sits between scales — so a temperature value is held in its
+/// own scale until it is displayed or converted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TempScale {
+    Celsius,
+    Fahrenheit,
+    Kelvin,
+}
+
+impl TempScale {
+    fn label(self) -> &'static str {
+        match self {
+            TempScale::Celsius => "\u{b0}C",
+            TempScale::Fahrenheit => "\u{b0}F",
+            TempScale::Kelvin => "K",
+        }
+    }
+    fn to_celsius(self, v: f64) -> f64 {
+        match self {
+            TempScale::Celsius => v,
+            TempScale::Fahrenheit => (v - 32.0) * 5.0 / 9.0,
+            TempScale::Kelvin => v - 273.15,
+        }
+    }
+    fn celsius_to(self, v: f64) -> f64 {
+        match self {
+            TempScale::Celsius => v,
+            TempScale::Fahrenheit => v * 9.0 / 5.0 + 32.0,
+            TempScale::Kelvin => v + 273.15,
+        }
+    }
+}
+
+/// The temperature scale an identifier names, when it names
+/// one. Spellings: `°C`, `°F`, `degC`, `degF`, `celsius`,
+/// `fahrenheit`, `K`, `kelvin`. A bare `C` is not accepted: it
+/// would fight the speed of light in value position.
+fn temp_scale_of(name: &str) -> Option<TempScale> {
+    match name {
+        "\u{b0}c" | "degc" | "celsius" => Some(TempScale::Celsius),
+        "\u{b0}f" | "degf" | "fahrenheit" => Some(TempScale::Fahrenheit),
+        "k" | "kelvin" => Some(TempScale::Kelvin),
+        _ => None,
+    }
+}
+
+/// Resolve one unit name as typed: an alias from the UNITS
+/// table, or a base name with a trailing power (`s2` = s^2).
+/// Returns the unit, the power the name itself carries, and
+/// the base name for display text.
+fn resolve_unit_name(name: &str) -> Option<(&'static Unit, i32, String)> {
+    if let Some(u) = find_unit(name) {
+        return Some((u, 1, name.to_string()));
+    }
+    let bytes = name.as_bytes();
+    let mut split = bytes.len();
+    while split > 0 && bytes[split - 1].is_ascii_digit() {
+        split -= 1;
+    }
+    if split == 0 || split == bytes.len() {
+        return None;
+    }
+    let (base, digits) = name.split_at(split);
+    let exp: i32 = digits.parse().ok()?;
+    let u = find_unit(base)?;
+    Some((u, exp, base.to_string()))
+}
+
+/// True when an expression belongs to the quantity evaluator:
+/// it carries a unit, a temperature, or a `->` target. Every
+/// other expression keeps the plain (or uncertainty) path, so
+/// old expressions keep their exact current answers.
+pub fn has_units(text: &str) -> bool {
+    let Ok(toks) = tokenize(text) else {
+        return false;
+    };
+    toks.iter().any(|t| match &t.tok {
+        Tok::Arrow => true,
+        Tok::Ident(name) => {
+            find_unit(name).is_some()
+                || temp_scale_of(name).is_some()
+                || resolve_unit_name(name).is_some()
+        }
+        _ => false,
+    })
+}
+
+/// The result of a unit-aware evaluation: the display value
+/// and unit (after any `->` conversion), plus one step line
+/// per conversion that fired.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuantityOutcome {
+    pub value: f64,
+    /// Display unit; empty when the result is dimensionless.
+    pub unit: String,
+    pub steps: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct QVal {
+    /// SI coherent value — or, for a standalone temperature,
+    /// the value in its own scale (temperatures are affine).
+    v: f64,
+    dim: DimVec,
+    /// Display form for messages, e.g. "5 m".
+    repr: String,
+    temp: Option<TempScale>,
+}
+
+impl QVal {
+    fn scalar(v: f64) -> Self {
+        QVal {
+            v,
+            dim: DIM_ZERO,
+            repr: crate::n_full(v),
+            temp: None,
+        }
+    }
+    fn si_repr(v: f64, dim: &DimVec) -> String {
+        let u = dim_unit_string(dim);
+        if u.is_empty() {
+            crate::n_full(v)
+        } else {
+            format!("{} {u}", crate::n_full(v))
+        }
+    }
+    fn of(v: f64, dim: DimVec) -> Self {
+        QVal {
+            v,
+            dim,
+            repr: Self::si_repr(v, &dim),
+            temp: None,
+        }
+    }
+}
+
+fn temp_arithmetic_error() -> String {
+    "Temperatures cannot be added, subtracted, multiplied, divided, or put through functions in the Expression Calculator \u{2014} a lone temperature can only be converted, as in 20 \u{b0}C -> \u{b0}F."
+        .to_string()
+}
+
+fn article(name: &str) -> &'static str {
+    match name.chars().next() {
+        Some(c) if "aeiouAEIOU".contains(c) => "an",
+        _ => "a",
+    }
+}
+
+struct QParser {
+    toks: Vec<Token>,
+    i: usize,
+    mode: AngleMode,
+    src_len: usize,
+    steps: Vec<String>,
+}
+
+impl QParser {
+    fn peek(&self) -> Option<&Token> {
+        self.toks.get(self.i)
+    }
+    fn err_expected(&self, what: &str) -> String {
+        match self.peek() {
+            Some(t) => format!("Parse error at position {}: expected {what} here.", t.pos),
+            None => format!(
+                "Parse error at position {}: expected {what}, but the expression ended.",
+                self.src_len + 1
+            ),
+        }
+    }
+    fn peek_temp(&self) -> Option<TempScale> {
+        match self.peek() {
+            Some(t) => match &t.tok {
+                Tok::Ident(name) => temp_scale_of(name),
+                _ => None,
+            },
+            None => None,
+        }
+    }
+    fn peek_is_unit_start(&self) -> bool {
+        match self.peek() {
+            Some(t) => match &t.tok {
+                Tok::Ident(name) => resolve_unit_name(name).is_some(),
+                _ => false,
+            },
+            None => false,
+        }
+    }
+    fn no_temp(q: &QVal) -> Result<(), String> {
+        if q.temp.is_some() {
+            Err(temp_arithmetic_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn parse_expr(&mut self) -> Result<QVal, String> {
+        let mut v = self.parse_term()?;
+        while let Some(t) = self.peek() {
+            let Tok::Op(op) = t.tok else { break };
+            if op != '+' && op != '-' {
+                break;
+            }
+            self.i += 1;
+            let rhs = self.parse_term()?;
+            v = self.add_sub(v, rhs, op)?;
+        }
+        Ok(v)
+    }
+    fn add_sub(&self, a: QVal, b: QVal, op: char) -> Result<QVal, String> {
+        Self::no_temp(&a)?;
+        Self::no_temp(&b)?;
+        if a.dim != b.dim {
+            let an = dim_name(&a.dim);
+            let bn = dim_name(&b.dim);
+            if op == '+' {
+                if a.dim == DIM_ZERO {
+                    return Err(format!(
+                        "You cannot add a plain number ({}) to {} {} ({}) \u{2014} give the number a unit, or remove the unit from the other side.",
+                        a.repr,
+                        article(&bn),
+                        bn,
+                        b.repr
+                    ));
+                }
+                if b.dim == DIM_ZERO {
+                    return Err(format!(
+                        "You cannot add a plain number ({}) to {} {} ({}) \u{2014} give the number a unit, or remove the unit from the other side.",
+                        b.repr,
+                        article(&an),
+                        an,
+                        a.repr
+                    ));
+                }
+                return Err(format!(
+                    "You cannot add {} {} ({}) to {} {} ({}) \u{2014} addends must have the same dimension. Convert one side, or check the units.",
+                    article(&an),
+                    an,
+                    a.repr,
+                    article(&bn),
+                    bn,
+                    b.repr
+                ));
+            }
+            if a.dim == DIM_ZERO {
+                return Err(format!(
+                    "You cannot subtract {} {} ({}) from a plain number ({}) \u{2014} give the number a unit, or remove the unit from the other side.",
+                    article(&bn),
+                    bn,
+                    b.repr,
+                    a.repr
+                ));
+            }
+            if b.dim == DIM_ZERO {
+                return Err(format!(
+                    "You cannot subtract a plain number ({}) from {} {} ({}) \u{2014} give the number a unit, or remove the unit from the other side.",
+                    b.repr,
+                    article(&an),
+                    an,
+                    a.repr
+                ));
+            }
+            return Err(format!(
+                "You cannot subtract {} {} ({}) from {} {} ({}) \u{2014} both sides must have the same dimension. Convert one side, or check the units.",
+                article(&bn),
+                bn,
+                b.repr,
+                article(&an),
+                an,
+                a.repr
+            ));
+        }
+        let v = if op == '+' { a.v + b.v } else { a.v - b.v };
+        Ok(QVal::of(v, a.dim))
+    }
+    fn parse_term(&mut self) -> Result<QVal, String> {
+        let mut v = self.parse_unary()?;
+        while let Some(t) = self.peek() {
+            let Tok::Op(op) = t.tok else { break };
+            if op != '*' && op != '/' {
+                break;
+            }
+            self.i += 1;
+            let rhs = self.parse_unary()?;
+            v = if op == '*' {
+                self.mul(v, rhs)?
+            } else {
+                self.div(v, rhs)?
+            };
+        }
+        Ok(v)
+    }
+    fn mul(&self, a: QVal, b: QVal) -> Result<QVal, String> {
+        Self::no_temp(&a)?;
+        Self::no_temp(&b)?;
+        let mut dim = DIM_ZERO;
+        for s in 0..8 {
+            dim[s] = a.dim[s] + b.dim[s];
+        }
+        Ok(QVal::of(a.v * b.v, dim))
+    }
+    fn div(&self, a: QVal, b: QVal) -> Result<QVal, String> {
+        Self::no_temp(&a)?;
+        Self::no_temp(&b)?;
+        if b.v == 0.0 {
+            return Err("Division by zero has no answer.".into());
+        }
+        let mut dim = DIM_ZERO;
+        for s in 0..8 {
+            dim[s] = a.dim[s] - b.dim[s];
+        }
+        Ok(QVal::of(a.v / b.v, dim))
+    }
+    fn parse_unary(&mut self) -> Result<QVal, String> {
+        if let Some(t) = self.peek() {
+            if matches!(t.tok, Tok::Op('-')) {
+                self.i += 1;
+                let mut x = self.parse_unary()?;
+                x.v = -x.v;
+                x.repr = match x.temp {
+                    Some(scale) => format!("{} {}", crate::n_full(x.v), scale.label()),
+                    None => QVal::si_repr(x.v, &x.dim),
+                };
+                return Ok(x);
+            }
+            if matches!(t.tok, Tok::Op('+')) {
+                self.i += 1;
+                return self.parse_unary();
+            }
+        }
+        self.parse_power()
+    }
+    fn parse_power(&mut self) -> Result<QVal, String> {
+        let base = self.parse_atom()?;
+        if let Some(t) = self.peek() {
+            if matches!(t.tok, Tok::Op('^')) {
+                self.i += 1;
+                let exp = self.parse_unary()?;
+                return self.power(base, exp);
+            }
+        }
+        Ok(base)
+    }
+    fn power(&self, base: QVal, exp: QVal) -> Result<QVal, String> {
+        if exp.temp.is_some() {
+            return Err(format!(
+                "The exponent must be a plain number \u{2014} it got a temperature ({}).",
+                exp.repr
+            ));
+        }
+        if exp.dim != DIM_ZERO {
+            return Err(format!(
+                "The exponent must be a plain number \u{2014} it got {} {} ({}).",
+                article(&dim_name(&exp.dim)),
+                dim_name(&exp.dim),
+                exp.repr
+            ));
+        }
+        Self::no_temp(&base)?;
+        let e = exp.v;
+        if base.dim == DIM_ZERO {
+            let v = base.v.powf(e);
+            if !v.is_finite() {
+                return Err("That expression produced a number too big (or not a number).".into());
+            }
+            return Ok(QVal::scalar(v));
+        }
+        if e == e.trunc() && e.abs() <= 12.0 {
+            let n = e as i32;
+            let mut dim = DIM_ZERO;
+            for s in 0..8 {
+                dim[s] = base.dim[s] * n;
+            }
+            return Ok(QVal::of(base.v.powf(e), dim));
+        }
+        if e == 0.5 || e == -0.5 {
+            if base.dim.iter().any(|s| s % 2 != 0) {
+                return Err(format!(
+                    "A power of 1/2 needs every unit power to be even \u{2014} {} has an odd unit power. sqrt(25 m^2) works; sqrt(5 m) does not.",
+                    base.repr
+                ));
+            }
+            let sign = if e > 0.0 { 1 } else { -1 };
+            let mut dim = DIM_ZERO;
+            for s in 0..8 {
+                dim[s] = base.dim[s] / 2 * sign;
+            }
+            return Ok(QVal::of(base.v.powf(e), dim));
+        }
+        Err(format!(
+            "A quantity with a unit can only be raised to a whole-number power (or 1/2) in this version \u{2014} the exponent was {}.",
+            crate::n_full(e)
+        ))
+    }
+    fn parse_atom(&mut self) -> Result<QVal, String> {
+        let Some(t) = self.peek().cloned() else {
+            return Err(self.err_expected("a number, a constant, or '('"));
+        };
+        match t.tok {
+            Tok::Num(v) => {
+                self.i += 1;
+                // A temperature atom: a number and one
+                // temperature unit, nothing more.
+                if let Some(scale) = self.peek_temp() {
+                    self.i += 1;
+                    return Ok(QVal {
+                        v,
+                        dim: DIM_ZERO,
+                        repr: format!("{} {}", crate::n_full(v), scale.label()),
+                        temp: Some(scale),
+                    });
+                }
+                // A name directly after a number is a unit
+                // attempt (a function name, which is followed
+                // by `(`, is not). An unknown name gets the
+                // unit-teaching error from parse_unit_expr.
+                let unit_attempt = self.peek_is_unit_start()
+                    || (matches!(self.peek().map(|t| &t.tok), Some(Tok::Ident(_)))
+                        && !matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::LParen)));
+                if unit_attempt {
+                    let (factor, dim, text) = self.parse_unit_expr()?;
+                    let si = v * factor;
+                    if factor != 1.0 {
+                        self.steps.push(format!(
+                            "{} {} = {}",
+                            crate::n_full(v),
+                            text,
+                            QVal::si_repr(si, &dim)
+                        ));
+                    }
+                    return Ok(QVal {
+                        v: si,
+                        dim,
+                        repr: format!("{} {}", crate::n_full(v), text),
+                        temp: None,
+                    });
+                }
+                Ok(QVal::scalar(v))
+            }
+            Tok::LParen => {
+                self.i += 1;
+                let v = self.parse_expr()?;
+                match self.peek() {
+                    Some(x) if matches!(x.tok, Tok::RParen) => {
+                        self.i += 1;
+                        Ok(v)
+                    }
+                    _ => Err(self.err_expected("')'")),
+                }
+            }
+            Tok::Ident(name) => {
+                self.i += 1;
+                match name.as_str() {
+                    "pi" => Ok(QVal::scalar(std::f64::consts::PI)),
+                    "e" => Ok(QVal::scalar(std::f64::consts::E)),
+                    "tau" => Ok(QVal::scalar(std::f64::consts::TAU)),
+                    "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "ln" | "log10"
+                    | "exp" | "abs" => {
+                        match self.peek() {
+                            Some(x) if matches!(x.tok, Tok::LParen) => {
+                                self.i += 1;
+                            }
+                            _ => {
+                                return Err(self.err_expected(&format!(
+                                    "'(' after the function name '{name}'"
+                                )))
+                            }
+                        }
+                        let arg = self.parse_expr()?;
+                        match self.peek() {
+                            Some(x) if matches!(x.tok, Tok::RParen) => {
+                                self.i += 1;
+                            }
+                            _ => return Err(self.err_expected("')'")),
+                        }
+                        self.apply_fn(&name, arg)
+                    }
+                    _ => {
+                        if let Some(c) = builtin_constant(&name) {
+                            let dim = constant_dim(c);
+                            return Ok(QVal {
+                                v: c.value,
+                                dim,
+                                repr: QVal::si_repr(c.value, &dim),
+                                temp: None,
+                            });
+                        }
+                        if let Some(v) = custom_constant(&name) {
+                            return Ok(QVal::scalar(v));
+                        }
+                        Err(format!(
+                            "Parse error at position {}: '{name}' is not a known constant or function. Constants: pi, e, tau, and the CODATA library (c, h, k_b, n_a, ...) plus any you define \u{2014} CalcDex --constants lists them all. Functions: sin, cos, tan, asin, acos, atan, sqrt, ln, log10, exp, abs.",
+                            t.pos
+                        ))
+                    }
+                }
+            }
+            _ => Err(self.err_expected("a number, a constant, or '('")),
+        }
+    }
+    /// Parse one unit expression: unit names joined by `*` and
+    /// `/`, each with an optional whole-number power. A `*` or
+    /// `/` belongs to the unit only when a unit name follows
+    /// it — `60 mi / 2 h` divides by 2 hours, it does not read
+    /// `mi / 2` as a unit. Returns the SI factor, the dimension
+    /// vector, and the cleaned display text.
+    fn parse_unit_expr(&mut self) -> Result<(f64, DimVec, String), String> {
+        let mut factor = 1.0f64;
+        let mut dim = DIM_ZERO;
+        let mut text = String::new();
+        let mut divide = false;
+        loop {
+            let Some(t) = self.peek().cloned() else {
+                return Err(self.err_expected("a unit name"));
+            };
+            let Tok::Ident(name) = t.tok else {
+                return Err(self.err_expected("a unit name"));
+            };
+            let Some((u, mut exp, base)) = resolve_unit_name(&name) else {
+                return Err(format!(
+                    "'{name}' is not a unit I know \u{2014} check the spelling (e.g. kg, ft, in, h, min, L)."
+                ));
+            };
+            self.i += 1;
+            if matches!(self.peek().map(|t| &t.tok), Some(Tok::Op('^'))) {
+                if exp != 1 {
+                    return Err(format!(
+                        "'{name}' already carries a power \u{2014} write the power once, as in m^2."
+                    ));
+                }
+                self.i += 1;
+                let mut sign = 1i32;
+                if matches!(self.peek().map(|t| &t.tok), Some(Tok::Op('-'))) {
+                    self.i += 1;
+                    sign = -1;
+                }
+                match self.peek().cloned() {
+                    Some(Token {
+                        tok: Tok::Num(n), ..
+                    }) if n == n.trunc() && n.abs() <= 12.0 => {
+                        self.i += 1;
+                        exp = sign * n as i32;
+                    }
+                    _ => return Err(self.err_expected("a whole-number power after '^'")),
+                }
+            }
+            let signed = if divide { -exp } else { exp };
+            factor *= unit_si_factor(u).powi(signed);
+            let uv = dim_vec_for_name(u.dim).unwrap_or(DIM_ZERO);
+            for s in 0..8 {
+                dim[s] += uv[s] * signed;
+            }
+            if !text.is_empty() {
+                text.push(if divide { '/' } else { '*' });
+            }
+            text.push_str(&base);
+            if exp != 1 {
+                text.push_str(&format!("^{exp}"));
+            }
+            // Continue only when `*` or `/` is directly
+            // followed by another unit name.
+            let cont = match (self.toks.get(self.i), self.toks.get(self.i + 1)) {
+                (Some(a), Some(b)) => {
+                    matches!(&a.tok, Tok::Op('*') | Tok::Op('/'))
+                        && match &b.tok {
+                            Tok::Ident(next) => resolve_unit_name(next).is_some(),
+                            _ => false,
+                        }
+                }
+                _ => false,
+            };
+            if !cont {
+                break;
+            }
+            if let Some(a) = self.toks.get(self.i) {
+                if let Tok::Op(op) = a.tok {
+                    divide = op == '/';
+                }
+            }
+            self.i += 1;
+        }
+        Ok((factor, dim, text))
+    }
+    fn apply_fn(&self, name: &str, arg: QVal) -> Result<QVal, String> {
+        Self::no_temp(&arg)?;
+        match name {
+            "sqrt" => {
+                if arg.dim == DIM_ZERO {
+                    let v = apply_fn_value("sqrt", arg.v, self.mode)?;
+                    return Ok(QVal::scalar(v));
+                }
+                if arg.dim.iter().any(|s| s % 2 != 0) {
+                    return Err(format!(
+                        "sqrt needs every unit power to be even \u{2014} it got {} {} ({}). sqrt(25 m^2) works; sqrt(5 m) does not.",
+                        article(&dim_name(&arg.dim)),
+                        dim_name(&arg.dim),
+                        arg.repr
+                    ));
+                }
+                let v = apply_fn_value("sqrt", arg.v, self.mode)?;
+                let mut dim = arg.dim;
+                for s in dim.iter_mut() {
+                    *s /= 2;
+                }
+                Ok(QVal::of(v, dim))
+            }
+            "abs" => Ok(QVal::of(arg.v.abs(), arg.dim)),
+            "sin" | "cos" | "tan" => {
+                if arg.dim == DIM_ANGLE {
+                    // The unit already states the scale: the
+                    // angle mode does not apply.
+                    let v = apply_fn_value(name, arg.v, AngleMode::Radians)?;
+                    Ok(QVal::scalar(v))
+                } else if arg.dim == DIM_ZERO {
+                    let v = apply_fn_value(name, arg.v, self.mode)?;
+                    Ok(QVal::scalar(v))
+                } else {
+                    Err(format!(
+                        "{name} needs an angle or a plain number \u{2014} it got {} {} ({}).",
+                        article(&dim_name(&arg.dim)),
+                        dim_name(&arg.dim),
+                        arg.repr
+                    ))
+                }
+            }
+            "asin" | "acos" | "atan" => {
+                if arg.dim != DIM_ZERO {
+                    return Err(format!(
+                        "{name} needs a plain number \u{2014} it got {} {} ({}).",
+                        article(&dim_name(&arg.dim)),
+                        dim_name(&arg.dim),
+                        arg.repr
+                    ));
+                }
+                let v = apply_fn_value(name, arg.v, AngleMode::Radians)?;
+                Ok(QVal::of(v, DIM_ANGLE))
+            }
+            "ln" | "log10" | "exp" => {
+                if arg.dim != DIM_ZERO {
+                    return Err(format!(
+                        "{name} needs a plain number \u{2014} it got {} {} ({}).",
+                        article(&dim_name(&arg.dim)),
+                        dim_name(&arg.dim),
+                        arg.repr
+                    ));
+                }
+                let v = apply_fn_value(name, arg.v, self.mode)?;
+                Ok(QVal::scalar(v))
+            }
+            _ => Err(format!("Unknown function '{name}'.")),
+        }
+    }
+}
+
+/// Evaluate a unit-aware expression. The result is in SI
+/// coherent units unless a `->` target names the display unit.
+/// Errors teach: they name both dimensions and one fix.
+pub fn eval_expression_quantity(src: &str, mode: AngleMode) -> Result<QuantityOutcome, String> {
+    let toks = tokenize(src)?;
+    if toks.is_empty() {
+        return Err("The expression is empty \u{2014} type something like 60 mi / 2 h.".into());
+    }
+    if toks.iter().any(|t| matches!(t.tok, Tok::PlusMinus)) {
+        return Err(
+            "This expression mixes an uncertainty (\u{b1}) with a unit. The two tools are separate in this version: use units without \u{b1}, or \u{b1} without units."
+                .into(),
+        );
+    }
+    let mut p = QParser {
+        toks,
+        i: 0,
+        mode,
+        src_len: src.chars().count(),
+        steps: Vec::new(),
+    };
+    let result = p.parse_expr()?;
+    let mut display_value = result.v;
+    let mut display_unit = String::new();
+    let mut display_set = false;
+    if matches!(p.peek().map(|t| &t.tok), Some(Tok::Arrow)) {
+        p.i += 1;
+        if let Some(scale) = result.temp {
+            // A lone temperature may only convert to another
+            // temperature scale.
+            match p.peek_temp() {
+                Some(target) => {
+                    p.i += 1;
+                    let out = target.celsius_to(scale.to_celsius(result.v));
+                    p.steps.push(format!(
+                        "{} = {} {}",
+                        result.repr,
+                        crate::n_full(out),
+                        target.label()
+                    ));
+                    display_value = out;
+                    display_unit = target.label().to_string();
+                    display_set = true;
+                }
+                None => {
+                    let (_, tdim, ttext) =
+                        p.parse_unit_expr().unwrap_or((1.0, DIM_ZERO, "?".into()));
+                    let tn = dim_name(&tdim);
+                    return Err(format!(
+                        "This result is a temperature ({}). It cannot be shown in {ttext} \u{2014} {ttext} is {} {} unit. Pick a temperature unit, such as \u{b0}F or K.",
+                        result.repr,
+                        article(&tn),
+                        tn
+                    ));
+                }
+            }
+        } else if let Some(target) = p.peek_temp() {
+            let rn = dim_name(&result.dim);
+            return Err(format!(
+                "This result is {} {} ({}). It cannot be shown in {} \u{2014} {} is a temperature unit. Pick {} {} unit.",
+                article(&rn),
+                rn,
+                QVal::si_repr(result.v, &result.dim),
+                target.label(),
+                target.label(),
+                article(&rn),
+                rn
+            ));
+        } else {
+            let (tfactor, tdim, ttext) = p.parse_unit_expr()?;
+            if tdim != result.dim {
+                let rn = dim_name(&result.dim);
+                let tn = dim_name(&tdim);
+                let hint = match rn.as_str() {
+                    "speed" => ", such as km/h or mph",
+                    "length" => ", such as cm or km",
+                    "time" => ", such as min or h",
+                    "mass" => ", such as g or lb",
+                    "energy" => ", such as kWh or cal",
+                    _ => "",
+                };
+                return Err(format!(
+                    "This result is {} {} ({}). It cannot be shown in {ttext} \u{2014} {ttext} is {} {} unit. Pick {} {} unit{hint}.",
+                    article(&rn),
+                    rn,
+                    QVal::si_repr(result.v, &result.dim),
+                    article(&tn),
+                    tn,
+                    article(&rn),
+                    rn
+                ));
+            }
+            display_value = result.v / tfactor;
+            display_unit = ttext.clone();
+            display_set = true;
+            p.steps.push(format!(
+                "{} = {} {ttext}",
+                QVal::si_repr(result.v, &result.dim),
+                crate::n_full(display_value)
+            ));
+        }
+    }
+    if !display_set {
+        if let Some(scale) = result.temp {
+            display_value = result.v;
+            display_unit = scale.label().to_string();
+        } else if result.dim == DIM_ANGLE {
+            if mode == AngleMode::Degrees {
+                display_value = result.v * 180.0 / std::f64::consts::PI;
+                display_unit = "deg".to_string();
+            } else {
+                display_unit = "rad".to_string();
+            }
+        } else {
+            display_unit = dim_unit_string(&result.dim);
+        }
+    }
+    if let Some(t) = p.peek() {
+        return Err(format!(
+            "Parse error at position {}: the expression was complete, but more input follows \u{2014} check for a missing operator.",
+            t.pos
+        ));
+    }
+    if !display_value.is_finite() {
+        return Err("That expression produced a number too big (or not a number).".into());
+    }
+    Ok(QuantityOutcome {
+        value: display_value,
+        unit: display_unit,
+        steps: p.steps,
+    })
+}
+
 // ---------- built-in help (standing rule) ----------
 
 /// The built-in guide, compiled into the program (works offline).
 /// The window's HELP panel and the CLI's `--help-guide` print this
 /// same text.
-pub const HELP_TEXT: &str = "CalcDex — built-in help\n\nWHAT IT IS\nCalcDex is one offline program holding 300+ calculators — money,\nhealth, school maths, physics, chemistry, building, cooking,\nsports and more. Every result shows its formula and the working,\nso you can check it, not just trust it.\n\nTHE FIVE THINGS PEOPLE DO MOST\n1. Pick a calculator: click a mode in the left rail (MATH,\n   FINANCE, ...), then click the calculator's name.\n2. Type the values in the labelled boxes. Hints under each box\n   say the format and unit. Some boxes accept typed quantities\n   like 5 ft 3 in or 1.2 kg — they are converted for you.\n3. Press CALCULATE (or Enter). The answer lands in the display;\n   the full working sits in the steps block underneath.\n4. Re-do an old calculation: every run is saved in the history\n   rail on the right. RE-OPEN restores its calculator + inputs.\n5. Search instead of browsing: Ctrl+K, then type what you mean —\n   everyday words work ('home loan' finds the mortgage one).\n\nKEYBOARD SHORTCUTS\nCtrl+K — jump to Search.  / — also jumps to Search.\nAlt+1..9, Alt+0, Alt+Q/W/E/R/T — switch mode (printed on the rail).\nAlt+F — Favourites mode.  Enter — Calculate.  F1 — this help.\n\nDISPLAY FORMAT + ROUNDING\nThe FORMAT selector in the header re-shows the headline rounded:\nsignificant figures, decimal places, engineering notation\n(1.63 k), or Auto (the precision of the numbers you typed).\nRounding (header row in the display area) chooses how halves\nround. The stored result always keeps full precision — rounding\nis display only. COPY buttons under the display copy the result\nas plain text, LaTeX, scientific notation, or CSV. SPEC CHECK\ncompares a result against your own min/max limits (PASS/FAIL).\n\nLEARNING TOOLS\nFORMULA & SYMBOLS under each form shows the calculator's\nformula and what every symbol means. The STEPS header selector's\nDeeper mode shows four stages: the formula, the formula with\nyour values in it, the working, and the result. CHECK MY ANSWER\nlets you type your own answer and be checked (fraction answers\nexactly, others within 0.5%), with a likely slip named when a\nwrong answer matches a common one. The Exact display format\nlabels fraction results exact, adds exact forms like 25*pi for\npi geometry, and works rational expressions out exactly.\nPRACTICE (header) generates problems with hidden answers from a\nseed — the same seed always makes the same problems. The\nExpression Calculator has a PLOT of its expression in x, and\nEXPORT SOLUTION (under the steps) saves a worked solution as a\ntext file.\n\nWHERE YOUR FILES LIVE\nSettings: data\\settings.txt in the data folder beside\nCalcDex.exe (favourites, recent, remembered inputs, display\nchoices); a settings file in the old %APPDATA%\\CalcDex folder\nis copied across on first run, the original left untouched.\nCalculation log: data\\history.txt beside the program (newest 500).\nCLEAR LOG first saves the log to history-backup.txt in the same\nfolder — RESTORE CLEARED LOG puts it back.\n\nTHE COMMAND LINE IN 3 LINES\nCalcDex --list lists every calculator; CalcDex <id> <numbers>\nruns one (e.g. CalcDex bmi 70 175); CalcDex expr \"2*(3+4)^2\"\nevaluates an expression. Everything in the window works there.\n\nUPDATES\nThe HELP panel's 'Check for updates' button asks github.com for\nthe newest CalcDex release and tells you if one exists. It never\ndownloads or installs anything — you choose. CalcDex makes no\nnetwork connection at all unless you press that button or switch\non 'Check for updates at startup' in the HELP panel.\n\nFOR TEACHERS\nPROJECTION in the header switches the window to larger text\n(about 1.5x) and higher contrast for classroom projection; it\nis saved in the settings file (CalcDex --projection on|off).\nDEMO hides a run's result values — inputs and working structure\nstay visible — until REVEAL is pressed for that result; the\ncalculation log still stores the real results. On the command\nline: CalcDex <id> <numbers> --demo (add --reveal to show).\nThe SETS view builds problem sets: add calculators with their\nvalues, save the set as a plain-text file (problems only — the\nsame file is the student assignment), and export a student\nworksheet (working space, no answers) and a separate teacher\nanswer key. Sets can be generated from a seed — the whole class\ngets identical problems — and a class answers CSV can be marked\nagainst a set. Formula sheets (formula + symbol meanings per\ncategory) and a saved class examples library live there too.\nCommand line: CalcDex set new|add|key|worksheet|generate|open,\nCalcDex --mark <set> <answers.csv>, CalcDex --formula-sheet\n<Category|All> <file>, CalcDex --save-example \"<title>\" with a\nrun, CalcDex --examples, CalcDex --open-example \"<title>\".\nCourse packs in the rail (GCSE, A-Level, AP, Undergrad) filter\nthe calculator strip to a course level; CalcDex --pack GCSE\n--list prints a pack on the command line.\\n\\nFOR SCIENTISTS\\nList fields accept a pasted column: values separated by new\nlines, commas, semicolons, tabs or spaces all parse the same\n(so does the command line). Replicates Summary gives a set of\nrepeated measurements its mean, sample SD, SEM and 95%\nconfidence interval (Student's t) in one step; Outlier Check\nflags values outside the 1.5 x IQR fences; Serial Dilution\nplans a dilution series in Chemistry.\\nThe CONSTANTS view (header) lists the CODATA 2018 constants\n— c, h, k_b, n_a and the rest — and INSERT puts one into the\nExpression Calculator. The same names work typed: h*c/500e-9\nis the energy of a 500 nm photon. Define your own with\nCalcDex --define name=value (or in the CONSTANTS view); they\nare saved in the settings file and can never replace a\nbuilt-in. A measurement written 10 \\u{b1} 0.2 (or 10 +/- 0.2) in\nan expression carries its uncertainty through + - * / ^ and\nthe functions, with the propagation rule shown for each step.\\nThe log is also a lab notebook: tag or annotate any entry\n(the TAG / NOTE button in the log view, or CalcDex --log-tag\nand --log-note with the entry's number from --log), and\nexport the whole log as a plain-text lab record with\nCalcDex --lab-export <file>. Editing an entry first saves a\nbackup copy (history-edit-backup.txt) beside the log.\nThe log also takes polish: --log-search <text> finds entries,\n--log-filter calc=<id> / tag=<tag> / date=<YYYY-MM-DD> /\npinned=yes narrows the list (the window's log view has the\nsame boxes), --log-pin <n> pins an entry so the 500-entry\ntrim never drops it, and --log-export <file> writes the\nfiltered set out as plain text.\n\nFOR ENGINEERS\nPhysics holds an electronics pack: the Resistor Colour Code\n(type the band colours, or a value like 4.7k to get its\nbands), Resistors in Series & Parallel, and the Voltage\nDivider. Construction holds the mechanical pack: Tolerance\nStack-Up (worst case and RSS), Safety Factor & Margin of\nSafety (an FoS below 1 is called a predicted failure, in\nplain words), Bolt Torque (T = K x D x F) and Beam — Stress\n& Deflection for a simply supported beam with a central\nload. The MATERIALS view (header) is the built-in table of\ntypical density, resistivity and Young's modulus values;\nCalcDex --materials prints it too, and the beam calculator\ntakes a material's code when its E field is 0 — or the\nview's USE E IN BEAM button fills E in directly.";
+pub const HELP_TEXT: &str = "CalcDex — built-in help\n\nWHAT IT IS\nCalcDex is one offline program holding 300+ calculators — money,\nhealth, school maths, physics, chemistry, building, cooking,\nsports and more. Every result shows its formula and the working,\nso you can check it, not just trust it.\n\nTHE FIVE THINGS PEOPLE DO MOST\n1. Pick a calculator: click a mode in the left rail (MATH,\n   FINANCE, ...), then click the calculator's name.\n2. Type the values in the labelled boxes. Hints under each box\n   say the format and unit. Some boxes accept typed quantities\n   like 5 ft 3 in or 1.2 kg — they are converted for you.\n3. Press CALCULATE (or Enter). The answer lands in the display;\n   the full working sits in the steps block underneath.\n4. Re-do an old calculation: every run is saved in the history\n   rail on the right. RE-OPEN restores its calculator + inputs.\n5. Search instead of browsing: Ctrl+K, then type what you mean —\n   everyday words work ('home loan' finds the mortgage one).\n\nKEYBOARD SHORTCUTS\nCtrl+K — jump to Search.  / — also jumps to Search.\nAlt+1..9, Alt+0, Alt+Q/W/E/R/T — switch mode (printed on the rail).\nAlt+F — Favourites mode.  Enter — Calculate.  F1 — this help.\n\nDISPLAY FORMAT + ROUNDING\nThe FORMAT selector in the header re-shows the headline rounded:\nsignificant figures, decimal places, engineering notation\n(1.63 k), or Auto (the precision of the numbers you typed).\nRounding (header row in the display area) chooses how halves\nround. The stored result always keeps full precision — rounding\nis display only. COPY buttons under the display copy the result\nas plain text, LaTeX, scientific notation, or CSV. SPEC CHECK\ncompares a result against your own min/max limits (PASS/FAIL).\n\nLEARNING TOOLS\nFORMULA & SYMBOLS under each form shows the calculator's\nformula and what every symbol means. The STEPS header selector's\nDeeper mode shows four stages: the formula, the formula with\nyour values in it, the working, and the result. CHECK MY ANSWER\nlets you type your own answer and be checked (fraction answers\nexactly, others within 0.5%), with a likely slip named when a\nwrong answer matches a common one. The Exact display format\nlabels fraction results exact, adds exact forms like 25*pi for\npi geometry, and works rational expressions out exactly.\nPRACTICE (header) generates problems with hidden answers from a\nseed — the same seed always makes the same problems. The\nExpression Calculator has a PLOT of its expression in x, and\nEXPORT SOLUTION (under the steps) saves a worked solution as a\ntext file.\n\nWHERE YOUR FILES LIVE\nSettings: data\\settings.txt in the data folder beside\nCalcDex.exe (favourites, recent, remembered inputs, display\nchoices); a settings file in the old %APPDATA%\\CalcDex folder\nis copied across on first run, the original left untouched.\nCalculation log: data\\history.txt beside the program (newest 500).\nCLEAR LOG first saves the log to history-backup.txt in the same\nfolder — RESTORE CLEARED LOG puts it back.\n\nTHE COMMAND LINE IN 3 LINES\nCalcDex --list lists every calculator; CalcDex <id> <numbers>\nruns one (e.g. CalcDex bmi 70 175); CalcDex expr \"2*(3+4)^2\"\nevaluates an expression. Everything in the window works there.\n\nUPDATES\nThe HELP panel's 'Check for updates' button asks github.com for\nthe newest CalcDex release and tells you if one exists. It never\ndownloads or installs anything — you choose. CalcDex makes no\nnetwork connection at all unless you press that button or switch\non 'Check for updates at startup' in the HELP panel.\n\nFOR TEACHERS\nPROJECTION in the header switches the window to larger text\n(about 1.5x) and higher contrast for classroom projection; it\nis saved in the settings file (CalcDex --projection on|off).\nDEMO hides a run's result values — inputs and working structure\nstay visible — until REVEAL is pressed for that result; the\ncalculation log still stores the real results. On the command\nline: CalcDex <id> <numbers> --demo (add --reveal to show).\nThe SETS view builds problem sets: add calculators with their\nvalues, save the set as a plain-text file (problems only — the\nsame file is the student assignment), and export a student\nworksheet (working space, no answers) and a separate teacher\nanswer key. Sets can be generated from a seed — the whole class\ngets identical problems — and a class answers CSV can be marked\nagainst a set. Formula sheets (formula + symbol meanings per\ncategory) and a saved class examples library live there too.\nCommand line: CalcDex set new|add|key|worksheet|generate|open,\nCalcDex --mark <set> <answers.csv>, CalcDex --formula-sheet\n<Category|All> <file>, CalcDex --save-example \"<title>\" with a\nrun, CalcDex --examples, CalcDex --open-example \"<title>\".\nCourse packs in the rail (GCSE, A-Level, AP, Undergrad) filter\nthe calculator strip to a course level; CalcDex --pack GCSE\n--list prints a pack on the command line.\\n\\nFOR SCIENTISTS\\nList fields accept a pasted column: values separated by new\nlines, commas, semicolons, tabs or spaces all parse the same\n(so does the command line). Replicates Summary gives a set of\nrepeated measurements its mean, sample SD, SEM and 95%\nconfidence interval (Student's t) in one step; Outlier Check\nflags values outside the 1.5 x IQR fences; Serial Dilution\nplans a dilution series in Chemistry.\\nThe CONSTANTS view (header) lists the CODATA 2018 constants\n— c, h, k_b, n_a and the rest — and INSERT puts one into the\nExpression Calculator. The same names work typed: h*c/500e-9\nis the energy of a 500 nm photon. Define your own with\nCalcDex --define name=value (or in the CONSTANTS view); they\nare saved in the settings file and can never replace a\nbuilt-in. A measurement written 10 \\u{b1} 0.2 (or 10 +/- 0.2) in\nan expression carries its uncertainty through + - * / ^ and\nthe functions, with the propagation rule shown for each step.\\nUnits carry through an expression too: 60 mi / 2 h gives\\n13.4112 m/s, and 60 mi / 2 h -> km/h gives 48.2803 km/h.\\nMismatched units are refused: 5 m + 2 s names both units\\nand does not run. A lone temperature converts: 20 \\u{b0}C ->\\n\\u{b0}F gives 68 \\u{b0}F. Units and \\u{b1} do not mix in one\\nexpression.\\nThe log is also a lab notebook: tag or annotate any entry\n(the TAG / NOTE button in the log view, or CalcDex --log-tag\nand --log-note with the entry's number from --log), and\nexport the whole log as a plain-text lab record with\nCalcDex --lab-export <file>. Editing an entry first saves a\nbackup copy (history-edit-backup.txt) beside the log.\nThe log also takes polish: --log-search <text> finds entries,\n--log-filter calc=<id> / tag=<tag> / date=<YYYY-MM-DD> /\npinned=yes narrows the list (the window's log view has the\nsame boxes), --log-pin <n> pins an entry so the 500-entry\ntrim never drops it, and --log-export <file> writes the\nfiltered set out as plain text.\n\nFOR ENGINEERS\nPhysics holds an electronics pack: the Resistor Colour Code\n(type the band colours, or a value like 4.7k to get its\nbands), Resistors in Series & Parallel, and the Voltage\nDivider. Construction holds the mechanical pack: Tolerance\nStack-Up (worst case and RSS), Safety Factor & Margin of\nSafety (an FoS below 1 is called a predicted failure, in\nplain words), Bolt Torque (T = K x D x F) and Beam — Stress\n& Deflection for a simply supported beam with a central\nload. The MATERIALS view (header) is the built-in table of\ntypical density, resistivity and Young's modulus values;\nCalcDex --materials prints it too, and the beam calculator\ntakes a material's code when its E field is 0 — or the\nview's USE E IN BEAM button fills E in directly.";
 
 /// Compare two version strings ("v0.4.0" vs "0.3.9"): numeric,
 /// component by component; missing components count as 0.
@@ -2637,5 +3692,46 @@ pub fn check_for_updates() -> String {
         _ => format!(
             "You have the newest CalcDex (v{current}; the latest release is {tag})."
         ),
+    }
+}
+
+#[cfg(test)]
+mod unit_table_tests {
+    use super::*;
+
+    #[test]
+    fn every_unit_entry_has_a_dimension_vector() {
+        for u in UNITS {
+            assert!(
+                dim_vec_for_name(u.dim).is_some(),
+                "no dimension vector for dimension {}",
+                u.dim
+            );
+        }
+    }
+
+    #[test]
+    fn si_factors_use_the_si_coherent_basis() {
+        let cases: &[(&str, f64)] = &[
+            ("kg", 1.0),
+            ("g", 0.001),
+            ("mg", 1.0e-6),
+            ("l", 0.001),
+            ("m3", 1.0),
+            ("cm3", 1.0e-6),
+            ("km/h", 1.0 / 3.6),
+            ("rpm", 1.0 / 60.0),
+            ("nm", 1.0e-9),
+            ("rad", 1.0),
+            ("deg", std::f64::consts::PI / 180.0),
+        ];
+        for (name, want) in cases {
+            let u = find_unit(name).unwrap_or_else(|| panic!("no unit {name}"));
+            let got = unit_si_factor(u);
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-12,
+                "{name}: si factor {got} != {want}"
+            );
+        }
     }
 }

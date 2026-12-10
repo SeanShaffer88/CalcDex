@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **Unit-aware expressions (v0.10.0).** The Expression Calculator
+  carries units through a whole expression: `60 mi / 2 h` gives
+  `13.4112 m/s`, `-> km/h` at the end converts the result, and
+  mismatched units are refused with both units named. CODATA
+  constants carry dimensions; nm, µm, and ns join the unit
+  table; a lone temperature converts between scales.
 - **RPN mode, phase P1 (command line).** `CalcDex rpn "2 3 + 4 *"`
   runs HP-42S-style tokens on a 4-level stack with LASTX, stack
   lift/ENTER, arithmetic, powers, roots, logs, trig (DEG/RAD/GRAD,
