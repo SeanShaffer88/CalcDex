@@ -55,7 +55,7 @@
 # in Data — the folder upgrades preserve — and never in App.
 #
 # Example (release pipeline):
-#   packaging/build-paf.ps1 -PayloadDir dist/payload -Version 0.10.3 `
+#   packaging/build-paf.ps1 -PayloadDir dist/payload -Version 0.10.4 `
 #     -OutputDir dist
 
 [CmdletBinding()]
