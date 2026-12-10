@@ -34,9 +34,23 @@ $ProgressPreference = 'SilentlyContinue'
 function Invoke-PafInstaller([string]$package, [string]$destination) {
     $resolved = (Resolve-Path -LiteralPath $package).Path
     Write-Host "Installing $resolved into $destination"
+    # PAF installers are NSIS programs. Use the fully silent switches so
+    # the GitHub runner cannot leave a hidden license/confirmation dialog
+    # waiting forever, and keep an explicit timeout around the real
+    # installer process so a packaging regression becomes a failed test.
     $process = Start-Process -FilePath $resolved `
-        -ArgumentList @("/DESTINATION=$destination", '/SILENT') `
-        -Wait -PassThru
+        -ArgumentList @(
+            "/DESTINATION=$destination",
+            '/VERYSILENT',
+            '/SUPPRESSMSGBOXES',
+            '/NOCANCEL',
+            '/NORESTART'
+        ) `
+        -PassThru
+    if (-not $process.WaitForExit(600000)) {
+        try { $process.Kill($true) } catch { }
+        throw "PortableApps installer timed out after 10 minutes: $resolved"
+    }
     if ($process.ExitCode -ne 0) {
         throw "PortableApps installer failed for $resolved with exit code $($process.ExitCode)."
     }
