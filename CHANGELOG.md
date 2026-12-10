@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.4] - 2026-12-10
+
+- Desktop solution exports are now tied to the successful Calculate run:
+  the saved inputs/expression, answer, angle mode, and custom constants stay
+  together even when the expression is edited before exporting.
+- Added a real Windows PortableApps old-package-to-new-package acceptance
+  test that verifies settings and history survive an in-place upgrade.
+
 ## [0.10.3] - 2026-12-10
 
 - Generic and expression Spec Checks now rerun calculators in a private
