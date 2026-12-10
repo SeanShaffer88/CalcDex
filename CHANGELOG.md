@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.10.2] - 2026-12-10
+
+- History restore now validates the complete backup before replacing
+  the current log and reports missing, unreadable, or malformed backups.
+- Spec Check can target a selected result and unit, uses raw beam values,
+  and carries the same verdict details into JSON automation.
+- Demo worksheets hide real answers in screen/text and JSON export paths.
+- Old portable ZIP settings and history migrate copy-only into PortableApps
+  Data, while existing Data files survive upgrades.
+- Ctrl+K search shows each calculator's purpose, required inputs, and an
+  example; Enter opens the top result.
+- Exported calculations include formula version, assumptions, inputs/units,
+  and results, and can be reopened or compared without retyping.
+- Added Windows migration coverage and a failure-only cleanup diagnostic;
+  the intermittent historical cleanup error remains under investigation.
+
 ## [0.10.1] - 2026-12-10
 
 - The portable build is now a real PortableApps.com package.
