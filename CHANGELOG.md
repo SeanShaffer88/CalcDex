@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.5] - 2026-12-10
+
+- GUI-only layout patch: CalcDex now opens directly to the Expression
+  Calculator with Search and Favourites still visible; History starts
+  closed and no longer replaces the calculator at narrow window sizes.
+- Added a TOOLS menu for Batch and classroom tools, keeping the primary
+  header focused on navigation and the current calculation.
+- Moved answer precision controls and worked-solution export beside the
+  result, made the answer the strongest visual element, and corrected the
+  proportional-versus-monospace typography split.
+- Preserved the charcoal-and-green palette and all calculator and CLI
+  behavior.
+
 ## [0.10.4] - 2026-12-10
 
 - Desktop solution exports are now tied to the successful Calculate run:
