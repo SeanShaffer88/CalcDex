@@ -8425,10 +8425,7 @@ mod gui_acceptance {
     /// the result, form and primary layout are rendered at once.
     #[test]
     fn minimum_projection_workspace_calculates_from_keyboard_path() {
-        let data = std::env::temp_dir().join(format!(
-            "calcdex-gui-unit-{}",
-            std::process::id()
-        ));
+        let data = std::env::temp_dir().join(format!("calcdex-gui-unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         std::fs::create_dir_all(&data).expect("create isolated GUI test data");
         std::env::set_var("CALCDEX_DATA_DIR", &data);
