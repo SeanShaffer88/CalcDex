@@ -1,0 +1,467 @@
+# Builds the CalcDex portable installer: CalcDexPortable_<version>.paf.exe.
+#
+# What a release hands out is two files: the NSIS setup program
+# (installer/CalcDex.nsi) and this one, a PortableApps.com Format
+# installer of the same payload. It replaces the portable zip the
+# releases carried up to v0.10.0.
+#
+# SINCE THE SHARED-TOOLING ADOPTION (SEAN, 2026-12-08, DevTools
+# portableapps/docs/24): this file is the thin per-project wrapper.
+# The build itself — installer pin check, release-mode preflight,
+# launcher generation, builder-slot branding, the wizard run under a
+# time cap, output-name normalization, and the read-back check on the
+# built file — lives in ONE shared script, DevTools'
+# portableapps/tools/build-paf.ps1, fetched at the pinned commit in
+# packaging/portableapps.json (devtools_paf_tools) and held to its
+# recorded size + SHA-256 like every other pin here. No project forks
+# that script: the PAF failure study (docs/24) traced the repeat
+# release failures to hand-written copies of this build, no two
+# alike, each fix landing in one copy only. What stays in THIS file
+# is only what is CalcDex's own:
+#
+#   1. The pins for the two official tool packages (Installer +
+#      Launcher Generator) in packaging/portableapps.json: download
+#      (or -Package), size + SHA-256 check, 7-Zip extraction. The
+#      packages themselves are never run.
+#   2. The tree staging: the checked-in PortableApps.com Format
+#      source in packaging/paf, completed with the payload in
+#      App\CalcDex, the app icon in App\AppInfo (appicon.ico is
+#      assets/icon.ico itself; the 16/32/128/256 PNGs are frames taken
+#      out of that icon verbatim), the version stamped into
+#      appinfo.ini (PackageVersion padded to four parts,
+#      DisplayVersion as written), and help.html at the tree root.
+#      installer.ini already states the upgrade rule: App and Other
+#      are replaced, Data is preserved (RemoveAppDirectory=true,
+#      RemoveDataDirectory=false, RemoveOtherDirectory=true).
+#   3. The hand-off: the shared build is called with the staged tree,
+#      the two extracted tool folders, the custom banner
+#      (assets/paf-installer-banner.bmp, 328x628, 24-bit — validated
+#      below before the hand-off) and the program icon, with the
+#      builder time cap the converted projects use (900 s).
+#
+# The shared build then runs check-package.py --release on the
+# staged tree BEFORE the wizard starts (a tree the preflight rejects
+# never reaches the wizard), and check-package.py --check-built on
+# the produced .paf.exe AFTER it: the compiled
+# $PLUGINSDIR\modern-wizard.bmp must hash-match the source banner,
+# the PE icon frames must match appicon.ico, and installer.ini must
+# keep Data. A portable is verified only when that read-back passes.
+# The launcher (CalcDexPortable.exe at the package root) is generated
+# by the shared build from App\AppInfo\Launcher\CalcDexPortable.ini —
+# a build output, never a committed file. The app needs one thing
+# from the launcher: the CALCDEX_DATA_DIR environment variable in
+# that INI points the app's data folder (src/paths.rs rule 0) at the
+# package's Data folder, so settings, the log and the examples live
+# in Data — the folder upgrades preserve — and never in App.
+#
+# Example (release pipeline):
+#   packaging/build-paf.ps1 -PayloadDir dist/payload -Version 0.10.1 `
+#     -OutputDir dist
+
+[CmdletBinding()]
+param(
+    # Folder whose CONTENTS are the payload (CalcDex.exe at its root).
+    [Parameter(Mandatory = $true)]
+    [string]$PayloadDir,
+
+    # Version to stamp. Defaults to the version in Cargo.toml.
+    [string]$Version,
+
+    # A copy of the PortableApps.com Installer package that is already
+    # on this machine, to use instead of downloading one. It is held
+    # to the same size and SHA-256.
+    [string]$Package,
+
+    # Where the built .paf.exe goes. Defaults to <repo>\out.
+    [string]$OutputDir
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+function Sha256([string]$path) {
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+}
+
+# Read a BMP's size/format from its header (no decoder needed):
+# BITMAPFILEHEADER (14 bytes, "BM") + BITMAPINFOHEADER (40 bytes).
+function Get-BmpInfo([string]$path) {
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    if ($bytes.Length -lt 54 -or $bytes[0] -ne 0x42 -or $bytes[1] -ne 0x4D) {
+        throw "$path is not a BMP file."
+    }
+    $headerSize = [System.BitConverter]::ToInt32($bytes, 14)
+    if ($headerSize -ne 40) { throw "$path is not a 40-byte BITMAPINFOHEADER BMP." }
+    return [pscustomobject]@{
+        Width        = [System.BitConverter]::ToInt32($bytes, 18)
+        Height       = [Math]::Abs([System.BitConverter]::ToInt32($bytes, 22))
+        BitsPerPixel = [System.BitConverter]::ToInt16($bytes, 28)
+        Compression  = [System.BitConverter]::ToInt32($bytes, 30)
+    }
+}
+
+# The PNG frame of an .ico file at the requested width (width byte 0
+# is the 256px frame), returned as raw bytes — the same bytes a
+# compiled exe carries in its icon resources, so a byte search proves
+# an exe was built from this icon. With no width given it is the
+# 256px frame; with 16 or 32 it is the frame the PortableApps.com
+# Installer requires as appicon_16.png / appicon_32.png.
+function Get-IcoPngFrame([string]$path, [int]$width = 0) {
+    # The ICO directory stores 256 as width byte 0; accept 256 as
+    # well as 0 for that frame.
+    if ($width -eq 256) { $width = 0 }
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    if ($bytes.Length -lt 6 -or $bytes[0] -ne 0 -or $bytes[1] -ne 0 -or $bytes[2] -ne 1 -or $bytes[3] -ne 0) {
+        throw "$path is not an .ico file."
+    }
+    $count = [System.BitConverter]::ToUInt16($bytes, 4)
+    for ($i = 0; $i -lt $count; $i++) {
+        $off = 6 + ($i * 16)
+        $frameWidth = $bytes[$off]
+        $size = [System.BitConverter]::ToInt32($bytes, $off + 8)
+        $dataOff = [System.BitConverter]::ToInt32($bytes, $off + 12)
+        if ($frameWidth -eq $width -and $size -gt 8 -and $dataOff + $size -le $bytes.Length -and
+            $bytes[$dataOff] -eq 0x89 -and $bytes[$dataOff + 1] -eq 0x50 -and
+            $bytes[$dataOff + 2] -eq 0x4E -and $bytes[$dataOff + 3] -eq 0x47) {
+            return ,$bytes[$dataOff..($dataOff + $size - 1)]
+        }
+    }
+    $displayWidth = if ($width -eq 0) { 256 } else { $width }
+    throw "$path has no ${displayWidth}px PNG frame."
+}
+
+# The width/height of a PNG's IHDR (big-endian, offsets 16/20).
+# Every byte is cast to [int] BEFORE shifting: PowerShell shifts a
+# [byte] in its own 8-bit width, so [byte]1 -shl 8 is 0, not 256 —
+# the 256px frame read 0x0 and the check below threw, which killed
+# ArenaDesktop release run 48012845337. A 16px or 32px frame never
+# trips it: only its last byte is nonzero, and that byte is never
+# shifted.
+function Get-PngSize([byte[]]$bytes) {
+    if ($bytes.Length -lt 24 -or $bytes[0] -ne 0x89 -or $bytes[1] -ne 0x50 -or
+        $bytes[2] -ne 0x4E -or $bytes[3] -ne 0x47) {
+        throw "Not a PNG file."
+    }
+    return [pscustomobject]@{
+        Width  = ([int]$bytes[16] -shl 24) -bor ([int]$bytes[17] -shl 16) -bor ([int]$bytes[18] -shl 8) -bor [int]$bytes[19]
+        Height = ([int]$bytes[20] -shl 24) -bor ([int]$bytes[21] -shl 16) -bor ([int]$bytes[22] -shl 8) -bor [int]$bytes[23]
+    }
+}
+
+# Run a program to the end with its output captured and a timeout.
+# Used for 7-Zip extraction: the one external program this wrapper
+# still drives itself (the shared build drives the wizard and the
+# launcher generator).
+function Invoke-Program([string]$file, [string[]]$arguments, [int]$seconds = 600) {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $file
+    foreach ($a in $arguments) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $psi.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $finished = $process.WaitForExit($seconds * 1000)
+    if (-not $finished) {
+        try { $process.Kill($true) } catch { }
+        return [pscustomobject]@{ Code = -1; Out = ""; Err = "timed out after $seconds s" }
+    }
+    $process.WaitForExit()
+    return [pscustomobject]@{ Code = $process.ExitCode; Out = $stdout.Result; Err = $stderr.Result }
+}
+
+# Download one pinned file, or take the copy that is already here, and
+# hold it to the pin either way. A file that is not the pinned one is
+# deleted and the script stops: it is somebody else's program, and it
+# is not run.
+function Get-Pinned([string]$name, [string]$url, [long]$size, [string]$sha256, [string]$dest, [string]$local) {
+    if ($local) {
+        Copy-Item -LiteralPath (Resolve-Path $local).Path -Destination $dest
+        Write-Host "  taken from $local"
+    } else {
+        for ($attempt = 1; $attempt -le 4 -and -not (Test-Path -LiteralPath $dest); $attempt++) {
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -MaximumRedirection 5
+                Write-Host "  downloaded from $url"
+            } catch {
+                Write-Host "  attempt ${attempt}: $($_.Exception.Message)"
+                Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds (5 * $attempt)
+            }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $dest)) {
+        throw "$name could not be downloaded from $url"
+    }
+    $gotSize = (Get-Item -LiteralPath $dest).Length
+    $gotSum = Sha256 $dest
+    Write-Host "  $gotSize bytes, sha256 $gotSum"
+    if ($gotSize -ne $size -or $gotSum -ne $sha256) {
+        Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+        throw "That is not the file packaging/portableapps.json names ($size bytes, sha256 $sha256). It was not run."
+    }
+}
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+
+if (-not $Version) {
+    $cargoToml = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'Cargo.toml')
+    $m = [regex]::Match($cargoToml, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"')
+    if (-not $m.Success) { throw 'Could not read the version from Cargo.toml.' }
+    $Version = $m.Groups[1].Value
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "The version is '$Version', not three numbers" }
+$padded = "$Version.0"
+$pafName = "CalcDexPortable_$Version.paf.exe"
+Write-Host "=== portable installer: CalcDex $Version ==="
+
+$PayloadDir = (Resolve-Path $PayloadDir).Path
+if (-not (Test-Path (Join-Path $PayloadDir 'CalcDex.exe'))) {
+    throw "Payload $PayloadDir does not contain CalcDex.exe — pass the folder holding the release build."
+}
+if (-not $OutputDir) { $OutputDir = Join-Path $repoRoot 'out' }
+New-Item -ItemType Directory -Force $OutputDir | Out-Null
+$OutputDir = (Resolve-Path $OutputDir).Path
+
+$pins = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'portableapps.json') | ConvertFrom-Json
+
+$sevenZip = $null
+foreach ($candidate in @("C:\Program Files\7-Zip\7z.exe", "C:\Program Files (x86)\7-Zip\7z.exe")) {
+    if (Test-Path -LiteralPath $candidate) { $sevenZip = $candidate; break }
+}
+if (-not $sevenZip) {
+    $found = Get-Command '7z.exe' -ErrorAction SilentlyContinue
+    if ($found) { $sevenZip = $found.Source }
+}
+if (-not $sevenZip) {
+    throw '7-Zip is not on this machine, and the pinned packages are taken apart with nothing else. A windows-latest runner carries it.'
+}
+
+$work = Join-Path ([IO.Path]::GetTempPath()) "calcdex-paf-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Force $work | Out-Null
+try {
+    # ---- 0. the shared DevTools build tools, at the pinned commit ---
+    # build-paf.ps1 + check-package.py + tools-manifest.json from
+    # SeanShaffer88/DevTools, fetched at the commit packaging/
+    # portableapps.json pins (devtools_paf_tools) and held to the
+    # size + SHA-256 recorded there. The three files must sit side by
+    # side: the shared build finds the preflight and the manifest
+    # next to itself.
+    $toolsPin = $pins.devtools_paf_tools
+    if (-not $toolsPin) { throw "packaging/portableapps.json has no devtools_paf_tools pin — the shared build cannot be fetched at a pinned commit." }
+    $sharedDir = Join-Path $work 'devtools-paf'
+    New-Item -ItemType Directory -Force $sharedDir | Out-Null
+    Write-Host "--- shared DevTools PAF tools at commit $($toolsPin.commit)"
+    foreach ($name in @('build-paf.ps1', 'check-package.py', 'tools-manifest.json')) {
+        $filePin = $toolsPin.files.$name
+        if (-not $filePin) { throw "packaging/portableapps.json pins no size/SHA-256 for the shared tool file '$name'." }
+        $url = "https://raw.githubusercontent.com/SeanShaffer88/DevTools/$($toolsPin.commit)/portableapps/tools/$name"
+        Get-Pinned $name $url ([long]$filePin.size) $filePin.sha256 (Join-Path $sharedDir $name) $null
+    }
+    $sharedBuild = Join-Path $sharedDir 'build-paf.ps1'
+
+    # ---- 1. the PortableApps.com Installer, out of its package --------
+    $pin = $pins.portableapps_installer
+    $pkgDir = Join-Path $work 'portableapps'
+    New-Item -ItemType Directory -Force $pkgDir | Out-Null
+    $pkg = Join-Path $pkgDir $pin.asset
+    Write-Host "--- PortableApps.com Installer $($pin.version): $($pin.asset)"
+    Get-Pinned $pin.asset $pin.url ([long]$pin.size) $pin.sha256 $pkg $Package
+
+    $installerDir = Join-Path $pkgDir 'builder'
+    Write-Host '--- take the builder out of its package'
+    $r = Invoke-Program $sevenZip @('x', '-y', "-o$installerDir", $pkg) 120
+    if ($r.Code -ne 0) { throw "7-Zip could not open the package (exit $($r.Code)): $($r.Out) $($r.Err)" }
+    if (-not (Test-Path -LiteralPath (Join-Path $installerDir 'PortableApps.comInstaller.exe'))) {
+        throw "The package holds no PortableApps.comInstaller.exe at its root."
+    }
+    Write-Host "  builder: $((Get-Item -LiteralPath (Join-Path $installerDir 'PortableApps.comInstaller.exe')).Length) bytes"
+    # No branding here: the shared build copies this folder to a temp
+    # dir and brands the COPY (banner + icon into its App\installer
+    # slot, hash-checked) — the wizard compiles the slot files into
+    # the .paf.exe and deletes any bitmap placed in the tree, so the
+    # slot in the builder package is the only branding place that
+    # survives (the trap the 2026-12-08 PAF-ONLY rule names).
+
+    # ---- 2. the PortableApps.com Launcher Generator, out of its package
+    # The pinned Launcher 2.2.9 generator compiles the checked-in
+    # launcher INI into a real PAL launcher exe at the tree root.
+    # The shared build runs it (with the tree directory as its
+    # argument, its unattended mode); this wrapper only fetches the
+    # tool and proves the generator exe is really in the package.
+    $launcherPin = $pins.portableapps_launcher
+    if (-not $launcherPin) { throw "packaging/portableapps.json has no portableapps_launcher pin — the launcher generator cannot be held to a pin." }
+    $launcherDir = Join-Path $work 'portableapps-launcher'
+    New-Item -ItemType Directory -Force $launcherDir | Out-Null
+    $launcherPkg = Join-Path $launcherDir $launcherPin.asset
+    Write-Host "--- PortableApps.com Launcher $($launcherPin.version): $($launcherPin.asset)"
+    Get-Pinned $launcherPin.asset $launcherPin.url ([long]$launcherPin.size) $launcherPin.sha256 $launcherPkg $null
+    $launcherGenDir = Join-Path $launcherDir 'builder'
+    $r = Invoke-Program $sevenZip @('x', '-y', "-o$launcherGenDir", $launcherPkg) 120
+    if ($r.Code -ne 0) { throw "7-Zip could not open the Launcher package (exit $($r.Code)): $($r.Out) $($r.Err)" }
+    if (-not (Test-Path -LiteralPath (Join-Path $launcherGenDir 'PortableApps.comLauncherGenerator.exe'))) {
+        throw "The Launcher package holds no PortableApps.comLauncherGenerator.exe at its root."
+    }
+
+    # ---- 3. the banner, validated before the hand-off -----------------
+    $bannerSrc = Join-Path $repoRoot 'assets\paf-installer-banner.bmp'
+    $bannerInfo = Get-BmpInfo $bannerSrc
+    if ($bannerInfo.Width -ne 328 -or $bannerInfo.Height -ne 628 -or
+        $bannerInfo.BitsPerPixel -ne 24 -or $bannerInfo.Compression -ne 0) {
+        throw "assets/paf-installer-banner.bmp must be 328x628, 24-bit, uncompressed (got $($bannerInfo.Width)x$($bannerInfo.Height), $($bannerInfo.BitsPerPixel)-bit, compression $($bannerInfo.Compression))."
+    }
+    $iconSrc = Join-Path $repoRoot 'assets\icon.ico'
+
+    # ---- 4. the tree ---------------------------------------------------
+    $tree = Join-Path $work 'CalcDexPortable'
+    Write-Host '--- stage the tree from packaging/paf'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'paf') -Destination $tree -Recurse
+    # Placeholder keep-files are version-control scaffolding, not payload.
+    Get-ChildItem -LiteralPath $tree -Recurse -Force -Filter '.gitkeep' | Remove-Item -Force
+
+    $appDir = Join-Path $tree 'App\CalcDex'
+    New-Item -ItemType Directory -Force $appDir | Out-Null
+    Copy-Item -Path (Join-Path $PayloadDir '*') -Destination $appDir -Recurse -Force
+    Write-Host "  payload: $(@(Get-ChildItem -LiteralPath $appDir -Recurse -File -Force).Count) files"
+
+    # Icons, from the app's own icon (the PAF-only rule): the installer
+    # and the launcher both carry the app icon. appicon.ico is
+    # assets/icon.ico itself, so it cannot drift; the appicon PNGs
+    # below are that icon's own frames, taken out verbatim.
+    # The custom left-side banner does NOT live in the tree: the
+    # Installer wizard deletes any bitmap placed there, so it reaches
+    # the build through the builder slot (the shared build brands its
+    # installer copy from assets/paf-installer-banner.bmp).
+    Copy-Item $iconSrc (Join-Path $tree 'App\AppInfo\appicon.ico') -Force
+    # The installer's required 16px/32px icon PNGs: the official
+    # installer refuses to build without App\AppInfo\appicon_16.png
+    # and appicon_32.png (the unattended contract — a tree shipped
+    # without them makes the builder wait on an interactive prompt
+    # until the timeout, the failure that killed ArenaDesktop's
+    # v0.24.0 release run). The 128px and 256px PNGs ride along for
+    # the Platform menu (DevTools portableapps/checklists/package-checklist.md
+    # lists 16/32/75/128/256; 75 has no frame in icon.ico and is not
+    # installer-required, so it is not derived). icon.ico carries PNG
+    # frames at all four sizes, so take them out of the icon
+    # verbatim — no resampling, no drift — and check each frame's
+    # IHDR really is the size its name claims. (ArenaDesktop checks
+    # its 128 in; CalcDex derives it like the rest, so the repo
+    # carries no second copy of the icon's frames to drift.)
+    $appInfoDir = Join-Path $tree 'App\AppInfo'
+    foreach ($size in @(16, 32, 128, 256)) {
+        $frame = Get-IcoPngFrame $iconSrc $size
+        $pngSize = Get-PngSize $frame
+        if ($pngSize.Width -ne $size -or $pngSize.Height -ne $size) {
+            throw "icon.ico's ${size}px PNG frame is $($pngSize.Width)x$($pngSize.Height), not ${size}x${size}."
+        }
+        [System.IO.File]::WriteAllBytes((Join-Path $appInfoDir "appicon_$size.png"), $frame)
+    }
+    Write-Host "  icons: appicon_16.png + appicon_32.png + appicon_128.png + appicon_256.png from icon.ico"
+    if (-not (Select-String -LiteralPath (Join-Path $tree 'App\AppInfo\appinfo.ini') -Pattern 'ExtractIcon=App\\CalcDex\\CalcDex\.exe' -Quiet)) {
+        throw "appinfo.ini has no ExtractIcon pointing at the payload exe — the installer and launcher icons would not match the app icon."
+    }
+
+    # The Platform launches [Control] Start. It must point at the
+    # launcher, or PAL would never run. The checked-in appinfo.ini
+    # already says Start=CalcDexPortable.exe; refuse to rewrite it
+    # blindly if that ever changes.
+    $appInfoText = [System.IO.File]::ReadAllText((Join-Path $tree 'App\AppInfo\appinfo.ini'))
+    if (-not $appInfoText.Contains('Start=CalcDexPortable.exe')) {
+        throw "appinfo.ini does not carry the expected Start line (Start=CalcDexPortable.exe); refusing to rewrite it blindly."
+    }
+
+    # Stamp the version into appinfo.ini (PackageVersion is four-part).
+    $appInfo = Join-Path $tree 'App\AppInfo\appinfo.ini'
+    $text = Get-Content -Raw -LiteralPath $appInfo
+    $text = $text -replace '(?m)^PackageVersion=.*$', "PackageVersion=$padded"
+    $text = $text -replace '(?m)^DisplayVersion=.*$', "DisplayVersion=$Version"
+    [IO.File]::WriteAllText($appInfo, $text, [Text.Encoding]::ASCII)
+
+    # help.html at the tree root: the official installer expects it
+    # (the unattended contract) — a minimal page with this release's
+    # version, in the shape the converted projects write.
+    $helpHtml = @"
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CalcDex Portable Help</title>
+</head>
+<body>
+<h1>CalcDex Portable</h1>
+<p>The ultimate offline calculator: every kind of calculation, with units carried through expressions, in one Windows program</p>
+<p>Version $Version. Publisher: Sean Shaffer.</p>
+</body>
+</html>
+"@
+    [System.IO.File]::WriteAllText((Join-Path $tree 'help.html'), $helpHtml)
+    Write-Host "  help: help.html at the tree root"
+
+    # ---- verify the unattended contract before the shared build runs --
+    # Every piece the official installer checks for must be in the
+    # staged tree, or it stops at an interactive prompt instead of
+    # exiting — on a headless runner the process then waits forever.
+    # Fail fast here, naming the gap, instead of timing out. The
+    # shared build's release-mode preflight checks the same tree again
+    # before the wizard starts; this block stays because it names
+    # CalcDex's staging pieces in CalcDex's words. The launcher exe is
+    # NOT in this list: the shared build generates it after its
+    # preflight and fails itself if no launcher comes out.
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($need in @('help.html',
+                        'App\AppInfo\appicon.ico', 'App\AppInfo\appicon_16.png',
+                        'App\AppInfo\appicon_32.png', 'App\AppInfo\appicon_128.png',
+                        'App\AppInfo\appicon_256.png',
+                        'App\AppInfo\appinfo.ini',
+                        'App\AppInfo\Launcher\CalcDexPortable.ini',
+                        'App\CalcDex\CalcDex.exe')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $tree $need))) { $missing.Add($need) }
+    }
+    $stagedAppInfo = [System.IO.File]::ReadAllText((Join-Path $tree 'App\AppInfo\appinfo.ini'))
+    foreach ($need in @('Type=PortableApps.comFormat', 'AppID=CalcDexPortable',
+                        "PackageVersion=$padded", "DisplayVersion=$Version",
+                        'Start=CalcDexPortable.exe')) {
+        if (-not $stagedAppInfo.Contains($need)) { $missing.Add("appinfo.ini is missing '$need'") }
+    }
+    $launcherIni = [System.IO.File]::ReadAllText((Join-Path $tree 'App\AppInfo\Launcher\CalcDexPortable.ini'))
+    if (-not $launcherIni.Contains('CALCDEX_DATA_DIR=%PAL:DataDir%')) {
+        $missing.Add("CalcDexPortable.ini is missing 'CALCDEX_DATA_DIR=%PAL:DataDir%' — the app would write its data into App, which upgrades replace")
+    }
+    if ($missing.Count -gt 0) {
+        throw "The staged tree is missing the pieces the PortableApps.com Installer needs for an unattended build: $($missing -join '; '). Fix the tree — a missing piece makes the installer wait on a prompt forever, and no timeout fixes that."
+    }
+
+    # ---- 5. the shared build -------------------------------------------
+    # The shared script runs, in order: the manifest pin check on the
+    # installer tool, the release-mode preflight on this tree, the
+    # launcher generation, the branding of its own installer copy,
+    # the wizard run under the time cap, the output-name check (a
+    # language suffix is renamed to CalcDexPortable_<version>.paf.exe),
+    # and the read-back check on the built file. A failure in any step
+    # stops this script with it. 900 s is the cap the converted
+    # projects use (the builder's own work takes ~2 min for a
+    # comparable payload, so a timeout here means a prompt, not slow
+    # compression).
+    Write-Host '--- shared DevTools build (build-paf.ps1)'
+    & $sharedBuild -PackageDir $tree -InstallerDir $installerDir `
+        -LauncherGeneratorDir $launcherGenDir -Banner $bannerSrc `
+        -Icon $iconSrc -SevenZip $sevenZip -BuildTimeoutSec 900
+
+    $paf = Join-Path $work $pafName
+    if (-not (Test-Path -LiteralPath $paf)) {
+        throw "The shared build reported success but $pafName does not sit beside the staged tree."
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($paf)
+    if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+        throw "$pafName does not start with MZ: it is not a Windows program."
+    }
+
+    Copy-Item -LiteralPath $paf -Destination (Join-Path $OutputDir $pafName) -Force
+    Write-Host "=== $pafName  $((Get-Item $paf).Length) bytes -> $OutputDir"
+} finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}

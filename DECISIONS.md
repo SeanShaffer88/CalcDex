@@ -755,3 +755,52 @@ One expression cannot mix units and an uncertainty (±):
 the two tools stay separate in this version, and the error
 says so. A unit expression cannot be plotted; the plot
 states that in one line.
+
+## 2026-12-10 — v0.10.1: the portable build is a PortableApps.com package
+
+The portable zip is gone. The portable build is now a real
+PortableApps.com `.paf.exe`, built only with the shared
+DevTools PAF tools (portableapps/tools/build-paf.ps1,
+check-package.py in release mode, tools-manifest.json) at the
+pinned DevTools commit recorded in packaging/portableapps.json
+(34ad1cc). packaging/build-paf.ps1 is the thin per-project
+wrapper in the shape ArenaDesktop's wrapper established: it
+holds only CalcDex's pins, tree staging, and hand-off. No
+hand-rolled packager exists in this repo.
+
+Data design: the program already resolves its data folder
+from the CALCDEX_DATA_DIR environment variable before any
+other rule (src/paths.rs rule 0, an explicit override for
+wrappers, with no migration into or out of it). The PAL
+launcher uses that contract: its [Environment] section sets
+CALCDEX_DATA_DIR=%PAL:DataDir%, so settings, the calculation
+log and the class examples live in the package's Data folder
+— the folder installer.ini preserves on upgrade
+(RemoveDataDirectory=false) — and never in App\CalcDex\data,
+which an upgrade would replace with the App folder. No
+program change was needed, and a portable launch never
+touches an installed copy's %APPDATA% files. The app writes
+no registry keys, so the launcher activates no registry
+handling; PAL still owns exit cleanup for the environment it
+set. SinglePortableAppInstance stays unset: the app's own
+GUID mutex owns single-instance activation.
+
+Icons and banner: appicon.ico is assets/icon.ico itself, the
+16/32/128/256 PNGs are frames taken out of that icon verbatim
+at staging time, and ExtractIcon points at the payload exe,
+so installer, launcher and program icons cannot drift apart.
+(ArenaDesktop checks its appicon_128.png into its tree;
+CalcDex derives it like the other frames, so the repo carries
+no second copy of the icon's frames.) The custom
+left-side banner is assets/paf-installer-banner.bmp
+(328x628, 24-bit): the program icon over a keypad motif in
+the app's own colours. It reaches the build through the
+installer builder slot, never the tree — the wizard deletes
+tree-side bitmaps and compiles the slot file in; the shared
+build hash-checks the slot copy, and the read-back check
+hash-matches the compiled $PLUGINSDIR\modern-wizard.bmp in
+the built file against this source.
+
+The Setup.exe leg is unchanged apart from the version.
+installer/PORTABLE.txt is removed: it was the zip's note, and
+nothing else referenced it.

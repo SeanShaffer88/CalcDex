@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.10.1] - 2026-12-10
+
+- The portable build is now a real PortableApps.com package.
+- The file is `CalcDexPortable_0.10.1.paf.exe`.
+- It replaces the portable zip.
+- Run the package once to install the portable copy.
+- Start `CalcDexPortable.exe` after the install.
+- Your settings and log live in the package `Data` folder.
+- An upgrade keeps the `Data` folder.
+- The installer build does not change.
+
 ## [0.10.0] - 2026-12-09
 
 - The Expression Calculator now carries units through a full expression.

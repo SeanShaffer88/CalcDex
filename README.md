@@ -541,10 +541,11 @@ a checksum file:
 
 - `CalcDex-v{version}-x64-Setup.exe` — the installer (per-user,
   no admin; installs to %LOCALAPPDATA%\Programs\CalcDex).
-- `CalcDex-v{version}-x64-Portable.zip` — the portable build:
-  the .exe, this README, the license and a short note. Unzip
-  anywhere and run; the program keeps its files in a `data`
-  folder beside the .exe.
+- `CalcDexPortable_{version}.paf.exe` — the portable build: a
+  PortableApps.com package. Run it once to install the portable
+  copy, then start `CalcDexPortable.exe`. The program keeps its
+  files in the package's `Data` folder, and an upgrade keeps
+  that folder.
 - `SHA256SUMS.txt` — the SHA-256 of both downloads; check your
   copy against it before running.
 

@@ -4,7 +4,8 @@ Every release ships the same three files (Windows 10/11,
 64-bit):
 
 - `CalcDex-v{version}-x64-Setup.exe` — the installer.
-- `CalcDex-v{version}-x64-Portable.zip` — the portable build.
+- `CalcDexPortable_{version}.paf.exe` — the portable build, a
+  PortableApps.com package.
 - `SHA256SUMS.txt` — the SHA-256 checksum of both downloads.
 
 ## Check the download
@@ -34,8 +35,11 @@ or delete the `data` folder afterwards.
 
 ## Portable
 
-Unzip `CalcDex-v{version}-x64-Portable.zip` anywhere and run
-`CalcDex.exe`. Nothing is installed; the program keeps its
-files in a `data` folder beside the executable. To remove
-it, run `CalcDex.exe --clean` if you want the data gone
-first, then delete the folder.
+Run `CalcDexPortable_{version}.paf.exe` and pick a folder.
+The package installs a portable copy there: start it with
+`CalcDexPortable.exe`. Nothing is written to the registry.
+The program keeps its files in the package's `Data` folder
+(the launcher points it there), and installing a newer
+package over the copy keeps that folder. To remove it, run
+the program's `--clean` from `App\CalcDex\CalcDex.exe` if
+you want the data gone first, then delete the folder.

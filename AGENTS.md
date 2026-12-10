@@ -6,7 +6,7 @@
 - targets: windows-x64
 - toolchain: Rust 2021, eframe/egui 0.33 (glow renderer), crt-static
 - renderer: egui immediate-mode GUI over glow; static runtime linkage
-- release assets: CalcDex-v{VERSION}-x64-Setup.exe + CalcDex-v{VERSION}-x64-Portable.zip + SHA256SUMS.txt (the exe installer ships with every desktop release; no MSI, ever — SEAN's amendment)
+- release assets: CalcDex-v{VERSION}-x64-Setup.exe + CalcDexPortable_{VERSION}.paf.exe + SHA256SUMS.txt (the exe installer ships with every desktop release; the portable is a real PortableApps.com package built with the shared DevTools PAF tools, per SEAN's 2026-12-08 PAF-only rule; no MSI, ever — SEAN's amendment)
 - tier overrides: idle RAM cap 40 MB (t3 rule); LICENSE kept under that exact name at the repo root for GitHub license detection — a documented deviation from the standard docs set's LICENSE.md
 - project records: PROJECT_RULES.md (Elite rule sheet), DECISIONS.md and QUALITY.md remain the project's own records and are not replaced by this file
 - dropped: Sections 3, 4, 5, 7, 8 (other tiers); non-Windows CI steps
