@@ -220,9 +220,44 @@ function Invoke-CalcDex([string]$root, [string[]]$arguments) {
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
         throw "Portable launcher is missing: $launcher"
     }
-    & $launcher @arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "CalcDexPortable.exe $($arguments -join ' ') failed with exit code $LASTEXITCODE."
+    # GUI-subsystem PAL launchers do not reliably populate PowerShell's
+    # $LASTEXITCODE when invoked with &, so wait on the process object and
+    # inspect its exit code directly.
+    $process = Start-Process -FilePath $launcher `
+        -ArgumentList $arguments `
+        -WorkingDirectory $root `
+        -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        throw "CalcDexPortable.exe $($arguments -join ' ') failed with exit code $($process.ExitCode)."
+    }
+}
+
+function Invoke-CalcDexCapture([string]$root, [string[]]$arguments) {
+    $launcher = Join-Path $root 'CalcDexPortable.exe'
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+        throw "Portable launcher is missing: $launcher"
+    }
+    $captureRoot = Join-Path $env:TEMP "calcdex-upgrade-capture-$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $captureRoot | Out-Null
+    $stdoutPath = Join-Path $captureRoot 'stdout.txt'
+    $stderrPath = Join-Path $captureRoot 'stderr.txt'
+    try {
+        $process = Start-Process -FilePath $launcher `
+            -ArgumentList $arguments `
+            -WorkingDirectory $root `
+            -RedirectStandardOutput $stdoutPath `
+            -RedirectStandardError $stderrPath `
+            -Wait -PassThru
+        $output = @()
+        if (Test-Path -LiteralPath $stdoutPath) { $output += Get-Content -LiteralPath $stdoutPath }
+        if (Test-Path -LiteralPath $stderrPath) { $output += Get-Content -LiteralPath $stderrPath }
+        $text = $output -join "`n"
+        if ($process.ExitCode -ne 0) {
+            throw "CalcDexPortable.exe $($arguments -join ' ') failed with exit code $($process.ExitCode). Output: $text"
+        }
+        return $text
+    } finally {
+        Remove-Item -LiteralPath $captureRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -312,12 +347,12 @@ try {
 
     # Read the preserved data with the new package as a final end-to-end
     # check, not just a byte comparison.
-    $constantsOutput = (& (Join-Path $root 'CalcDexPortable.exe') '--constants' 2>&1) -join "`n"
-    if ($LASTEXITCODE -ne 0 -or $constantsOutput -notmatch 'upgrade_probe') {
+    $constantsOutput = Invoke-CalcDexCapture $root @('--constants')
+    if ($constantsOutput -notmatch 'upgrade_probe') {
         throw "The upgraded package could not read the preserved setting. Output: $constantsOutput"
     }
-    $logOutput = (& (Join-Path $root 'CalcDexPortable.exe') '--log' 2>&1) -join "`n"
-    if ($LASTEXITCODE -ne 0 -or $logOutput -notmatch 'Circle') {
+    $logOutput = Invoke-CalcDexCapture $root @('--log')
+    if ($logOutput -notmatch 'Circle') {
         throw "The upgraded package could not read the preserved history. Output: $logOutput"
     }
 
