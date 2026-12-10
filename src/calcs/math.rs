@@ -1,6 +1,7 @@
 //! Math calculators (Omni: Math; Nutilz calculator subset).
 use crate::rigour::{
-    eval_expression, eval_expression_uncertain, format_uncertain, has_uncertainty, AngleMode,
+    eval_expression, eval_expression_quantity, eval_expression_uncertain, format_uncertain,
+    has_uncertainty, has_units, AngleMode,
 };
 use crate::{a, chk, factorial, finite, gcd_i, n, nd, nz, Calc};
 use std::f64::consts::PI;
@@ -20,7 +21,7 @@ pub fn register(v: &mut Vec<Calc>) {
             "expression-calculator",
             "Expression Calculator",
             "Math",
-            "Type a free expression: + - * / ^ and brackets; functions sin cos tan asin acos atan sqrt ln log10 exp abs; constants pi, e, tau and the CODATA library (c, h, k_b, n_a, ... — CalcDex --constants lists them, and your own --define constants work too). A measurement written 10 \u{b1} 0.2 (or 10 +/- 0.2) carries its uncertainty through the whole expression. Angle mode (degrees or radians) is chosen beside the field in the window, or with --degrees / --radians on the command line (CalcDex expr \"2*(3+4)^2\").",
+            "Type a free expression: + - * / ^ and brackets; functions sin cos tan asin acos atan sqrt ln log10 exp abs; constants pi, e, tau and the CODATA library (c, h, k_b, n_a, ... — CalcDex --constants lists them, and your own --define constants work too). A measurement written 10 \u{b1} 0.2 (or 10 +/- 0.2) carries its uncertainty through the whole expression. Units carry through too: 60 mi / 2 h is a speed (13.4112 m/s), -> km/h at the end shows it in that unit, and mismatched units like 5 m + 2 s are refused with both units named. Angle mode (degrees or radians) is chosen beside the field in the window, or with --degrees / --radians on the command line (CalcDex expr \"2*(3+4)^2\").",
             &["Expression (text)"],
             |_| Err("This calculator takes an expression as text, not numbers.".into()),
         )
@@ -30,6 +31,42 @@ pub fn register(v: &mut Vec<Calc>) {
             } else {
                 AngleMode::Radians
             };
+            if has_uncertainty(text) && has_units(text) {
+                return Err(
+                    "This expression mixes an uncertainty (\u{b1}) with a unit. The two tools are separate in this version: use units without \u{b1}, or \u{b1} without units."
+                        .into(),
+                );
+            }
+            if has_units(text) {
+                let o = eval_expression_quantity(text, mode)?;
+                let unit_suffix = if o.unit.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", o.unit)
+                };
+                let mut out = format!(
+                    "Result: {}{}.\nExpression: {}.",
+                    crate::n_full(o.value),
+                    unit_suffix,
+                    text.trim()
+                );
+                if !o.steps.is_empty() {
+                    out.push_str("\nUnit working:");
+                    for s in &o.steps {
+                        out.push_str(&format!("\n{s}"));
+                    }
+                }
+                out.push_str(&format!(
+                    "\nAngle mode: {} (sin/cos/tan{}).",
+                    if degrees { "degrees" } else { "radians" },
+                    if degrees {
+                        " take degrees; asin/acos/atan answer in degrees"
+                    } else {
+                        " take radians; asin/acos/atan answer in radians"
+                    }
+                ));
+                return Ok(out);
+            }
             if has_uncertainty(text) {
                 let o = eval_expression_uncertain(text, mode)?;
                 let mut out = format!(

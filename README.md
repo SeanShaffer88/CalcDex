@@ -181,6 +181,20 @@ Add `--json` to sweeps (`--vary`), expression plots (`--plot`), or seeded
 practice problems to get one result object for a script. Plot points remain
 CSV inside the object. Without `--json` those commands keep their usual output.
 
+## New in v0.10.0 — unit-aware expressions
+
+- **Units in expressions.** The Expression Calculator now
+  carries units through a whole expression: `60 mi / 2 h`
+  is a speed and gives `13.4112 m/s`. Add `-> km/h` at the
+  end to see the result in that unit: `48.2803 km/h`.
+  Mismatched units are refused — `5 m + 2 s` names both
+  units and does not run. The CODATA constants carry their
+  units too, so `h*c/500 nm` gives a photon energy in
+  joules. New units: nm, µm, ns. A lone temperature
+  converts (`20 °C -> °F` gives `68 °F`); temperatures take
+  no arithmetic. Units and ± uncertainties do not mix in
+  one expression.
+
 ## New in v0.8.0 — the engineers batch
 
 Electronics and mechanical tools, a materials table, and a
@@ -363,7 +377,9 @@ Everything is in the window AND on the command line:
   degrees/radians switch. Mistakes get teaching errors (where
   in the expression, and what was expected). Every run is saved
   in the calculation log, which is its paper tape. CLI:
-  `CalcDex expr "2*(3+4)^2"`.
+  `CalcDex expr "2*(3+4)^2"`. Since v0.10.0 it also carries
+  units through the whole expression (`60 mi / 2 h`, with
+  an optional `-> km/h` conversion at the end).
 - **Typed quantities.** Fields that carry a unit family accept
   amounts typed the way people write them: `5 ft 3 in`,
   `1.2 kg`, `70 F`, `2 h 30 min`, `3 lb 4 oz`. Compound amounts

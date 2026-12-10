@@ -711,3 +711,47 @@ beside the registry, because the registry signature is stateless,
 f64-only and scalar. Numbers: f64 first, 34-digit decimal in P2.
 Own versioned state format; program listings import/export. No UI
 code until the wireframe is approved. Plan: docs/RPN_PLAN.md.
+
+## 2026-12-09 — v0.10.0: unit-aware expressions in the Expression Calculator
+
+Units now carry through a whole expression in the Expression
+Calculator. A third evaluator (the Quantity evaluator) sits
+beside the plain evaluator and the uncertainty evaluator in
+src/rigour.rs and shares their tokenizer. An expression uses
+it only when the text carries a unit or a `->` target; every
+other expression keeps its old path and its old answers.
+
+Display rule (SEAN picked it): the result shows in SI
+coherent units by default (`60 mi / 2 h` gives
+`13.4112 m/s`), and `-> <unit>` at the end converts it
+(`60 mi / 2 h -> km/h` gives `48.2803 km/h`). The display
+unit string is built from the SI bases (kg, m, s, A, K, mol,
+cd, rad); named derived units are not substituted, so a
+force shows as kg·m/s^2, not N. The target unit prints as
+typed, in the tokenizer's lower case (mL shows as ml).
+
+Dimensions are an integer vector over the SI bases plus one
+angle slot. sqrt(5 m) is REFUSED: sqrt needs every unit
+power to be even. Numbat 1.24.0 accepts that case and gives
+a fractional dimension, m^(1/2) — corpus case I09 records
+both sides, and SEAN picked the spec's reject rule for v1.
+Fractional dimensions can be added later if real use asks
+for them.
+
+Temperatures are affine. A lone temperature may only be
+converted between scales; it takes no arithmetic, no powers,
+and no functions. The accepted spellings are °C, °F, degC,
+degF, celsius, fahrenheit, K, and kelvin; a bare C is not a
+temperature here, because C would fight the speed of light
+in value position.
+
+Three units join the table: nm, µm, and ns. The photon
+example needs nm: h*c/500 nm is an energy, because the
+CODATA constants now carry dimension vectors that match
+their unit strings. A user-defined constant stays
+dimensionless; its definition syntax has no unit part.
+
+One expression cannot mix units and an uncertainty (±):
+the two tools stay separate in this version, and the error
+says so. A unit expression cannot be plotted; the plot
+states that in one line.

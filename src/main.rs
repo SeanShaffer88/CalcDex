@@ -12,9 +12,9 @@ use calcdex::meta::{
     COURSE_PACKS, COURSE_PACK_NAMES,
 };
 use calcdex::rigour::{
-    annotate_display, check_for_updates, constant_value_str, format_copy, headline_display,
-    set_custom_constants, spec_verdict_lines, validate_constant_name, AngleMode, CopyFormat,
-    DisplayFormat, DisplayMode, RoundingMode, CONSTANTS, HELP_TEXT,
+    annotate_display, check_for_updates, constant_value_str, format_copy, has_units,
+    headline_display, set_custom_constants, spec_verdict_lines, validate_constant_name, AngleMode,
+    CopyFormat, DisplayFormat, DisplayMode, RoundingMode, CONSTANTS, HELP_TEXT,
 };
 use calcdex::settings::{load_settings, save_settings as save_settings_file, Settings};
 use calcdex::students::{
@@ -1648,6 +1648,13 @@ set open <file>              list a set file's problems (never answers)
 }
 
 fn cli_plot(text: &str, from: f64, to: f64, mode: AngleMode, json: bool) -> i32 {
+    if has_units(text) {
+        return cli_failure(
+            json,
+            1,
+            "The plot works with plain expressions in x \u{2014} unit expressions cannot be plotted in this version.",
+        );
+    }
     match plot_csv(text, from, to, 100, mode) {
         Ok(csv) => {
             if json {
@@ -5461,6 +5468,16 @@ impl App {
                 egui::RichText::new("The plot range needs 'from' smaller than 'to'.")
                     .color(RED)
                     .size(12.5),
+            );
+            return;
+        }
+        if has_units(&expr) {
+            ui.label(
+                egui::RichText::new(
+                    "The plot works with plain expressions in x \u{2014} unit expressions cannot be plotted in this version.",
+                )
+                .color(RED)
+                .size(12.5),
             );
             return;
         }
