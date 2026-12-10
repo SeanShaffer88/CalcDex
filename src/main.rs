@@ -8414,3 +8414,83 @@ impl App {
             });
     }
 }
+
+#[cfg(test)]
+mod gui_acceptance {
+    use super::*;
+
+    /// Headless egui acceptance for the same minimum-size/projection path
+    /// used by the optional native Windows script. `centre_ui(..., true)`
+    /// is the UI's already-decided Enter key path: it must calculate while
+    /// the result, form and primary layout are rendered at once.
+    #[test]
+    fn minimum_projection_workspace_calculates_from_keyboard_path() {
+        let data = std::env::temp_dir().join(format!("calcdex-gui-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).expect("create isolated GUI test data");
+        std::env::set_var("CALCDEX_DATA_DIR", &data);
+
+        let mut app = App::new();
+        assert!(!app.show_log, "History must not be the launch view");
+        assert!(app.selected.is_some(), "a calculator must be visible on launch");
+        let circle = app
+            .calcs
+            .iter()
+            .position(|calc| calc.id == "circle")
+            .expect("circle calculator is registered");
+        app.select(circle);
+        app.settings.projection = true;
+
+        let ctx = egui::Context::default();
+        apply_projection(&ctx, true);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(760.0, 520.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            let enter_calc = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+            assert!(enter_calc, "the acceptance frame must contain an Enter key");
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.centre_ui(ui, enter_calc);
+            });
+        });
+        assert!(
+            app.output.contains("Area"),
+            "Enter's calculation path did not produce the Circle result: {}",
+            app.output
+        );
+
+        // egui applies a zoom request at the next frame boundary. Render
+        // one more frame to verify that the minimum physical window is now
+        // using the configured 1.5x Projection scale.
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(760.0, 520.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.centre_ui(ui, false);
+                });
+            },
+        );
+        assert_eq!(ctx.zoom_factor(), 1.5);
+        assert!(data.join("history.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&data);
+        std::env::remove_var("CALCDEX_DATA_DIR");
+    }
+}
