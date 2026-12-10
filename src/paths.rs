@@ -7,7 +7,9 @@
 //!   0. The `CALCDEX_DATA_DIR` environment variable, when set to
 //!      a non-empty path — an explicit override for tests,
 //!      wrappers and managed deployments. Nothing is migrated
-//!      into or out of an override folder.
+//!      into or out of it unless the PortableApps launcher also
+//!      explicitly supplies `CALCDEX_MIGRATE_FROM` for the old ZIP
+//!      compatibility copy.
 //!   1. `<exe folder>\data\` when it already holds any of the
 //!      app's files, or when the pre-v0.9.0 files in the legacy
 //!      location (step 2) have just been copied into it, or when
@@ -65,6 +67,78 @@ fn selected(directory: PathBuf) -> DataResolution {
     }
 }
 
+/// Copy the two user-facing records from an old portable ZIP into a new
+/// PortableApps `Data` directory. This path is used only when the launcher
+/// explicitly supplies `CALCDEX_MIGRATE_FROM`; ordinary explicit data
+/// overrides remain authoritative and never merge with another folder.
+/// Existing known files or foreign data in the destination are preserved.
+fn migrate_into_override(source: &Path, destination: &Path) -> DataResolution {
+    if source == destination || !known_entries(source) {
+        return selected(destination.to_path_buf());
+    }
+    let destination_has_foreign = std::fs::read_dir(destination)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let file_name = entry.file_name();
+                file_name.as_os_str() != std::ffi::OsStr::new(".gitkeep")
+                    && !KNOWN_FILES
+                        .iter()
+                        .any(|name| file_name == std::ffi::OsStr::new(name))
+            })
+        })
+        .unwrap_or(false);
+    if destination_has_foreign {
+        return DataResolution {
+            directory: destination.to_path_buf(),
+            warning: Some(format!(
+                "Portable migration was not offered because the destination {} already contains unrelated files; the old files were left untouched.",
+                destination.display()
+            )),
+        };
+    }
+    if let Err(error) = std::fs::create_dir_all(destination) {
+        return DataResolution {
+            directory: destination.to_path_buf(),
+            warning: Some(format!(
+                "Portable migration could not create {}: {error}; the old files were left untouched.",
+                destination.display()
+            )),
+        };
+    }
+    for name in ["settings.txt", "history.txt"] {
+        let from = source.join(name);
+        let to = destination.join(name);
+        // Existing destination data wins on a per-file basis. This makes
+        // a partially populated Data folder upgrade-safe without ever
+        // overwriting a user's current settings or history.
+        if std::fs::symlink_metadata(&to).is_ok() || !from.exists() {
+            continue;
+        }
+        let bytes = match std::fs::read(&from) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return DataResolution {
+                    directory: destination.to_path_buf(),
+                    warning: Some(format!(
+                        "Portable migration could not read {}: {error}; the old files were left untouched.",
+                        from.display()
+                    )),
+                }
+            }
+        };
+        if let Err(error) = atomic_write(&destination.join(name), &bytes) {
+            return DataResolution {
+                directory: destination.to_path_buf(),
+                warning: Some(format!(
+                    "Portable migration could not copy {}: {error}; the old files were left untouched.",
+                    from.display()
+                )),
+            };
+        }
+    }
+    selected(destination.to_path_buf())
+}
+
 /// Resolve explicit locations independently of the process cache.
 /// Overrides bypass all migration and filesystem inspection.
 pub fn resolve_locations(
@@ -90,8 +164,29 @@ fn resolve_with(
         if portable {
             return selected(data);
         }
-        if let Some(old) = legacy.as_ref().filter(|old| known_entries(old)) {
-            return match migrate(exe, old, &data, boundary) {
+        // The pre-v0.9.0 portable ZIP kept its files beside the
+        // executable. A PortableApps upgrade may leave those files
+        // one or two directories above the new payload executable,
+        // so inspect those trusted lexical ancestors before the
+        // installed build's %APPDATA% location. Copy-only migration
+        // leaves the ZIP's files untouched.
+        let portable_old = [
+            Some(exe.clone()),
+            exe.parent().map(Path::to_path_buf),
+            exe.parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|candidate| candidate != &data && known_entries(candidate));
+        if let Some(old) = portable_old.or_else(|| {
+            legacy
+                .as_ref()
+                .filter(|old| known_entries(old))
+                .cloned()
+        }) {
+            return match migrate(exe, &old, &data, boundary) {
                 Ok(()) => selected(data),
                 Err(error) => DataResolution {
                     directory: old.clone(),
@@ -318,10 +413,24 @@ pub fn data_resolution() -> DataResolution {
     static RESOLUTION: OnceLock<DataResolution> = OnceLock::new();
     RESOLUTION
         .get_or_init(|| {
-            resolve_locations(
-                std::env::var_os("CALCDEX_DATA_DIR")
+            let override_dir = std::env::var_os("CALCDEX_DATA_DIR")
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from);
+            // The PortableApps launcher sets this only for the
+            // first-run compatibility offer. It is deliberately a
+            // separate opt-in from CALCDEX_DATA_DIR so test and managed
+            // deployments keep the old "override means no migration"
+            // guarantee.
+            if let (Some(destination), Some(source)) = (
+                override_dir.clone(),
+                std::env::var_os("CALCDEX_MIGRATE_FROM")
                     .filter(|p| !p.is_empty())
                     .map(PathBuf::from),
+            ) {
+                return migrate_into_override(&source, &destination);
+            }
+            resolve_locations(
+                override_dir,
                 std::env::current_exe()
                     .ok()
                     .and_then(|p| p.parent().map(Path::to_path_buf)),
@@ -606,6 +715,56 @@ mod migration_tests {
             );
         }
         assert!(!result.directory.join("examples.txt").exists());
+    }
+
+    #[test]
+    fn old_portable_zip_files_beside_payload_are_copied_without_deletion() {
+        let f = Fixture::new();
+        fs::write(f.exe.join("settings.txt"), b"old portable settings").unwrap();
+        fs::write(f.exe.join("history.txt"), b"old portable history").unwrap();
+        let result = f.restart();
+        assert_eq!(result.directory, f.exe.join("data"));
+        assert_eq!(
+            fs::read(result.directory.join("settings.txt")).unwrap(),
+            b"old portable settings"
+        );
+        assert_eq!(
+            fs::read(result.directory.join("history.txt")).unwrap(),
+            b"old portable history"
+        );
+        assert_eq!(fs::read(f.exe.join("settings.txt")).unwrap(), b"old portable settings");
+        assert_eq!(fs::read(f.exe.join("history.txt")).unwrap(), b"old portable history");
+        f.originals();
+    }
+
+    #[test]
+    fn portableapps_data_migration_is_copy_only_and_upgrade_safe() {
+        let f = Fixture::new();
+        let old_zip = f.root.join("old-zip");
+        let data = f.root.join("PortableApps").join("CalcDexPortable").join("Data");
+        fs::create_dir_all(&old_zip).unwrap();
+        fs::write(old_zip.join("settings.txt"), b"old settings").unwrap();
+        fs::write(old_zip.join("history.txt"), b"old history").unwrap();
+
+        let first = migrate_into_override(&old_zip, &data);
+        assert_eq!(first.directory, data);
+        assert!(first.warning.is_none());
+        assert_eq!(fs::read(data.join("settings.txt")).unwrap(), b"old settings");
+        assert_eq!(fs::read(data.join("history.txt")).unwrap(), b"old history");
+        assert_eq!(fs::read(old_zip.join("settings.txt")).unwrap(), b"old settings");
+        assert_eq!(fs::read(old_zip.join("history.txt")).unwrap(), b"old history");
+
+        // A later PortableApps upgrade leaves Data in place. A newer Data
+        // record wins and is not overwritten by the old ZIP source.
+        fs::write(data.join("history.txt"), b"new history after upgrade").unwrap();
+        let second = migrate_into_override(&old_zip, &data);
+        assert_eq!(second.directory, data);
+        assert_eq!(
+            fs::read(data.join("history.txt")).unwrap(),
+            b"new history after upgrade"
+        );
+        assert_eq!(fs::read(data.join("settings.txt")).unwrap(), b"old settings");
+        assert_eq!(fs::read(old_zip.join("history.txt")).unwrap(), b"old history");
     }
 
     #[test]

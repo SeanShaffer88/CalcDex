@@ -8,7 +8,8 @@ use calcdex::rigour::{
     annotate_display, compare_versions, count_sig_figs, detect_quantity_dimension,
     dimension_warning, eval_expression, format_copy, format_decimals, format_engineering,
     format_sig_figs_r, infer_sig_figs, latest_tag_from_json, parse_field_value, parse_quantity,
-    parse_quantity_to, spec_check, spec_verdict_lines, AngleMode, CopyFormat, DisplayFormat,
+    parse_quantity_to, spec_check, spec_check_measurements, spec_measurements_for_calc,
+    spec_verdict_lines, AngleMode, CopyFormat, DisplayFormat,
     DisplayMode, RoundingMode, HELP_TEXT,
 };
 use calcdex::settings::{parse_settings, serialize_settings, Settings};
@@ -326,6 +327,23 @@ fn spec_check_pass_fail_and_inclusive_limits() {
     assert!(vs.iter().any(|v| !v.pass), "{vs:?}");
 }
 
+#[test]
+fn selected_spec_check_is_unit_aware_and_uses_raw_beam_values() {
+    let calc = calc("beam-bending");
+    // The printed stress rounds to 6 MPa, but the raw value is just below
+    // the 6 MPa minimum. A text-only checker would incorrectly PASS it.
+    let args = [2.0, 999.99995, 200.0, 0.0, 1.0, 0.05, 0.1];
+    let out = run_calc("beam-bending", &args).unwrap();
+    assert!(out.contains("= 6 MPa"), "{out}");
+    let measurements = spec_measurements_for_calc(&calc, &args, &out);
+    let stress = spec_check_measurements(&measurements, "stress", "MPa", 6.0, 6.0).unwrap();
+    assert!(!stress[0].pass, "raw stress must be below 6 MPa: {stress:?}");
+    let deflection = spec_check_measurements(&measurements, "deflection", "mm", 0.19, 0.21).unwrap();
+    assert!(deflection[0].pass, "{deflection:?}");
+    assert!(spec_check_measurements(&measurements, "deflection", "MPa", 0.0, 1.0).is_err());
+    assert!(spec_check_measurements(&measurements, "deflection", "", 0.0, 1.0).is_err());
+}
+
 // ---------- standing rules: help, update check, log undo ----------
 
 #[test]
@@ -384,6 +402,35 @@ fn clear_log_backup_and_restore_round_trip() {
     let restored = restore_history_backup_at(&path).unwrap();
     assert_eq!(restored.len(), 1);
     assert_eq!(load_history_from(&path)[0].id, "bmi");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn refused_restore_keeps_current_log_and_reports_bad_backup() {
+    let dir = std::env::temp_dir().join(format!("calcdex-v040-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("history.txt");
+    let current = LogEntry::plain(
+        "2026-10-25 12:00".into(),
+        "circle".into(),
+        "Circle".into(),
+        "2".into(),
+        "Area: 12.56".into(),
+        "2".into(),
+    );
+    save_history_to(&path, &[current.clone()]).unwrap();
+
+    // A missing backup must not turn a live log into an empty one.
+    let error = restore_history_backup_at(&path).unwrap_err();
+    assert!(error.to_string().contains("could not read backup"));
+    assert_eq!(load_history_from(&path), vec![current.clone()]);
+
+    // A present but malformed backup is refused before the write too.
+    std::fs::write(dir.join("history-backup.txt"), b"not a CalcDex record\n").unwrap();
+    let error = restore_history_backup_at(&path).unwrap_err();
+    assert!(error.to_string().contains("invalid history record"));
+    assert_eq!(load_history_from(&path), vec![current]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -476,6 +523,37 @@ fn cli_v040_end_to_end() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("PASS"));
     let out = cli(&["bmi", "70", "175", "--spec", "30", "40"], &dir);
     assert!(String::from_utf8_lossy(&out.stdout).contains("FAIL"));
+
+    // Selected/unit-aware checks use the raw beam stress in both the
+    // human and JSON paths; the six-decimal display rounds this value
+    // up to 6 MPa, but the actual value is just below the limit.
+    let beam_args = [
+        "beam-bending",
+        "2",
+        "999.99995",
+        "200",
+        "0",
+        "1",
+        "0.05",
+        "0.1",
+        "--spec-result",
+        "Max bending stress",
+        "MPa",
+        "6",
+        "6",
+    ];
+    let out = cli(&beam_args, &dir);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("FAIL") && text.contains("MPa"), "{text}");
+    let mut beam_json = beam_args.to_vec();
+    beam_json.extend(["--json", "--stateless"]);
+    let out = cli(&beam_json, &dir);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("\"spec\""), "{text}");
+    assert!(text.contains("\"unit\":\"MPa\""), "{text}");
+    assert!(text.contains("\"pass\":false"), "{text}");
+
     let out = cli(
         &["--as", "csv", "compound-interest", "1000", "5", "10"],
         &dir,

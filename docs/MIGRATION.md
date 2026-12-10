@@ -1,5 +1,21 @@
 # Migration
 
+## Old portable ZIP to PortableApps
+
+The old portable ZIP kept `settings.txt` and `history.txt` beside
+`CalcDex.exe`. The PortableApps launcher now points CalcDex at its
+preserved `Data` folder and passes the old package root as a one-time
+migration source. On first launch, if `Data` is missing either CalcDex
+file, the launcher offers the compatibility copy by copying the missing
+file(s) into
+`Data`; the old ZIP files are never deleted or overwritten. Existing
+`Data` files win one by one (missing files can still be copied), and a
+destination containing unrelated files is not merged. A later PortableApps upgrade replaces `App` but preserves `Data`,
+so the migration is not repeated and the history survives the upgrade.
+If the copy cannot be read or written, the launcher leaves the old files
+untouched and CalcDex reports the reason; back up both folders before
+retrying.
+
 ## v0.9.0 — files moved beside the program
 
 Before 0.9.0, CalcDex kept its files in
@@ -70,7 +86,9 @@ complete data set manually (or use the override). Preserve foreign files.
 
 The `CALCDEX_DATA_DIR` environment variable, when set,
 points the data folder at an exact location instead (used
-by scripts and the test suite).
+by scripts and the test suite). It remains authoritative unless a
+PortableApps launcher explicitly pairs it with `CALCDEX_MIGRATE_FROM`
+for the old-ZIP compatibility copy described above.
 
 Old log entries pinned in the log or backups are unaffected:
 the file formats did not change.

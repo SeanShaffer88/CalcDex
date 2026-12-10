@@ -31,3 +31,18 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
+      # The 2026-12-10 failed run and the release run used the same
+      # commit but only the former failed inside the Windows migration
+      # cleanup seam. Keep a failure-only, uncaptured rerun here until
+      # the exact filesystem error is recorded; do not call a green
+      # rerun proof that the race is fixed.
+      - name: Capture Windows migration cleanup error
+        if: failure()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Write-Host "=== Windows migration cleanup diagnostic ==="
+          cargo test --locked migration_tests -- --nocapture
+          Write-Host "cargo test exit code: $LASTEXITCODE"
+          Write-Host "=== end Windows migration cleanup diagnostic ==="
