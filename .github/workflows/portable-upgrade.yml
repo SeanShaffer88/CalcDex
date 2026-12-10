@@ -39,4 +39,13 @@ jobs:
         run: |
           pwsh -NoProfile -File packaging/test-paf-upgrade.ps1 `
             -OldPackage test-packages/old.paf.exe `
-            -NewPackage test-packages/new.paf.exe
+            -NewPackage test-packages/new.paf.exe `
+            -InstallRoot "$env:GITHUB_WORKSPACE\portable-upgrade-test"
+
+      - name: Upload failed upgrade state
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-upgrade-failure-${{ github.run_id }}
+          path: portable-upgrade-test
+          if-no-files-found: warn
