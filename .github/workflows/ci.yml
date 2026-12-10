@@ -46,3 +46,12 @@ jobs:
           cargo test --locked migration_tests -- --nocapture
           Write-Host "cargo test exit code: $LASTEXITCODE"
           Write-Host "=== end Windows migration cleanup diagnostic ==="
+      - name: Capture GUI acceptance diagnostic
+        if: failure()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $output = cargo test --locked --bin CalcDex gui_acceptance -- --nocapture 2>&1 | Out-String
+          $message = ($output -replace '\r?\n', ' | ')
+          Write-Output "::error file=src/main.rs,line=8428,title=GUI acceptance diagnostic::$message"
