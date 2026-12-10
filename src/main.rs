@@ -8414,3 +8414,59 @@ impl App {
             });
     }
 }
+
+#[cfg(test)]
+mod gui_acceptance {
+    use super::*;
+
+    /// Headless egui acceptance for the same minimum-size/projection path
+    /// used by the optional native Windows script. `centre_ui(..., true)`
+    /// is the UI's already-decided Enter key path: it must calculate while
+    /// the result, form and primary layout are rendered at once.
+    #[test]
+    fn minimum_projection_workspace_calculates_from_keyboard_path() {
+        let data = std::env::temp_dir().join(format!(
+            "calcdex-gui-unit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).expect("create isolated GUI test data");
+        std::env::set_var("CALCDEX_DATA_DIR", &data);
+
+        let mut app = App::new();
+        assert!(!app.show_log, "History must not be the launch view");
+        assert!(app.selected.is_some(), "a calculator must be visible on launch");
+        let circle = app
+            .calcs
+            .iter()
+            .position(|calc| calc.id == "circle")
+            .expect("circle calculator is registered");
+        app.select(circle);
+        app.settings.projection = true;
+
+        let ctx = egui::Context::default();
+        apply_projection(&ctx, true);
+        assert_eq!(ctx.zoom_factor(), 1.5);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(760.0, 520.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.centre_ui(ui, true);
+            });
+        });
+        assert!(
+            app.output.contains("Area"),
+            "Enter's calculation path did not produce the Circle result: {}",
+            app.output
+        );
+        assert!(data.join("history.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&data);
+        std::env::remove_var("CALCDEX_DATA_DIR");
+    }
+}
