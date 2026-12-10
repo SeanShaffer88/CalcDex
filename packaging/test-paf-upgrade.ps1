@@ -134,6 +134,11 @@ function Start-TestPortableAppsPlatform([string]$installRoot) {
     if ($cscProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $stub -PathType Leaf)) {
         throw "Could not compile the test-only PortableApps platform marker. csc output: $($programOutput -join "`n")"
     }
+    $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($stub)
+    Write-Host "Test-only platform metadata: ProductName='$($versionInfo.ProductName)' CompanyName='$($versionInfo.CompanyName)'"
+    if ($versionInfo.ProductName -ne 'PortableApps.com Platform' -or $versionInfo.CompanyName -ne 'PortableApps.com') {
+        throw "The test-only PortableApps platform marker has incorrect version metadata (ProductName='$($versionInfo.ProductName)', CompanyName='$($versionInfo.CompanyName)')."
+    }
 
     $platform = Start-Process -FilePath $stub -WorkingDirectory $platformDir -PassThru
     Start-Sleep -Milliseconds 250
@@ -165,11 +170,17 @@ function Invoke-PafInstaller([string]$package, [string]$destination) {
     # PAF installers are NSIS programs. /SILENT=true is the PortableApps
     # installer's own unattended switch; /VERYSILENT alone is not sufficient
     # because the installer resets NSIS silent mode while it checks for the
-    # running platform. Keep an explicit timeout around the real installer
-    # process so a packaging regression becomes a failed test.
+    # running platform. The PAF /DESTINATION= option expects a trailing
+    # separator because it appends the package AppID itself. Keep an explicit
+    # timeout around the real installer process so a packaging regression
+    # becomes a failed test.
+    $destinationArgument = $destination
+    if (-not $destinationArgument.EndsWith('\')) {
+        $destinationArgument += '\'
+    }
     $process = Start-Process -FilePath $resolved `
         -ArgumentList @(
-            "/DESTINATION=$destination",
+            "/DESTINATION=$destinationArgument",
             '/SILENT=true',
             '/AUTOCLOSE=true',
             '/HIDEINSTALLER=true',
