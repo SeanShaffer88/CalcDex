@@ -1,5 +1,16 @@
 # CalcDex
 
+Hundreds of calculators for Windows, from everyday math and unit conversion to finance and engineering. Works offline.
+
+Choose the Windows x64 installer or PortableApps edition. Open a calculator from the list or search for the task you need.
+
+[Downloads](https://github.com/SeanShaffer88/CalcDex/releases)
+
+**First calculation:** Search for a calculation, choose a result from the list, and fill in the requested values. Use the calculation log to find earlier work.
+
+<details>
+<summary>Full guide and reference</summary>
+
 ## TL;DR
 
 CalcDex is one free program for Windows that does almost every kind of
@@ -65,7 +76,7 @@ accent `#4ade80`, Cascadia Mono type, sharp corners everywhere.
 
 ## How to use it (window)
 
-Since v0.2.0 the window uses the **Design 3** layout SEAN picked
+Since v0.2.0 the window uses the **Design 3** layout shown in the design notes
 from the eight research mockups (mode rail / centre work area /
 history rail — the pattern Microsoft's Calculator app uses):
 
@@ -555,7 +566,7 @@ this build.
 
 ## Screenshots
 
-Real captures from SEAN's machine, taken during the v0.1.1 field
+Real captures during testing, taken during the v0.1.1 field
 test (2026-10-25). They show the OLD left column — v0.1.2 makes the
 lists brighter, larger, and single-line; a fresh main-window capture
 after the readability fix is still needed.
@@ -596,3 +607,5 @@ and one narrow enough that the history rail has collapsed.
 ## License
 
 MIT — see `LICENSE`. Free software; use it, share it, change it.
+
+</details>
