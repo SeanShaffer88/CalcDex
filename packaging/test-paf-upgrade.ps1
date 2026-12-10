@@ -95,12 +95,36 @@ function Start-TestPortableAppsPlatform([string]$installRoot) {
     }
 
     Write-Host "Building test-only PortableApps platform marker with $rc and $csc"
-    $resourceOutput = & $rc '/nologo' '/fo' $resource $resourceSource 2>&1
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resource -PathType Leaf)) {
+    # Invoke the Windows SDK tools through Start-Process with explicit output
+    # files. PowerShell 7 can fail before launching rc.exe when its native
+    # command redirection is used with the Windows SDK's console settings.
+    $rcStdout = Join-Path $buildDir 'rc.stdout.txt'
+    $rcStderr = Join-Path $buildDir 'rc.stderr.txt'
+    $rcProcess = Start-Process -FilePath $rc `
+        -ArgumentList @('/nologo', '/fo', $resource, $resourceSource) `
+        -WorkingDirectory $buildDir `
+        -RedirectStandardOutput $rcStdout `
+        -RedirectStandardError $rcStderr `
+        -Wait -PassThru
+    $resourceOutput = @()
+    if (Test-Path -LiteralPath $rcStdout) { $resourceOutput += Get-Content -LiteralPath $rcStdout }
+    if (Test-Path -LiteralPath $rcStderr) { $resourceOutput += Get-Content -LiteralPath $rcStderr }
+    if ($rcProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $resource -PathType Leaf)) {
         throw "Could not compile the test-only PortableApps platform version resource. rc output: $($resourceOutput -join "`n")"
     }
-    $programOutput = & $csc '/nologo' '/target:winexe' "/out:$stub" "/win32res:$resource" $programSource 2>&1
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stub -PathType Leaf)) {
+
+    $cscStdout = Join-Path $buildDir 'csc.stdout.txt'
+    $cscStderr = Join-Path $buildDir 'csc.stderr.txt'
+    $cscProcess = Start-Process -FilePath $csc `
+        -ArgumentList @('/nologo', '/target:winexe', "/out:$stub", "/win32res:$resource", $programSource) `
+        -WorkingDirectory $buildDir `
+        -RedirectStandardOutput $cscStdout `
+        -RedirectStandardError $cscStderr `
+        -Wait -PassThru
+    $programOutput = @()
+    if (Test-Path -LiteralPath $cscStdout) { $programOutput += Get-Content -LiteralPath $cscStdout }
+    if (Test-Path -LiteralPath $cscStderr) { $programOutput += Get-Content -LiteralPath $cscStderr }
+    if ($cscProcess.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $stub -PathType Leaf)) {
         throw "Could not compile the test-only PortableApps platform marker. csc output: $($programOutput -join "`n")"
     }
 
