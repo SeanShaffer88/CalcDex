@@ -2,14 +2,52 @@
 
 Hundreds of calculators for Windows, from everyday math and unit conversion to finance and engineering. Works offline.
 
+**On this page:** [Start here](#start-here) · [Screenshots](#app-preview) · [Guide](#help-and-reference)
+
+## Start here
+
 Choose the Windows x64 installer or PortableApps edition. Open a calculator from the list or search for the task you need.
 
 [Downloads](https://github.com/SeanShaffer88/CalcDex/releases)
 
 **First calculation:** Search for a calculation, choose a result from the list, and fill in the requested values. Use the calculation log to find earlier work.
 
+## Install
+
+Every release ships one 64-bit (x64) build in two forms, plus
+a checksum file:
+
+- `CalcDex-v{version}-x64-Setup.exe` — the installer (per-user,
+  no admin; installs to %LOCALAPPDATA%\Programs\CalcDex).
+- `CalcDexPortable_{version}.paf.exe` — the portable build: a
+  PortableApps.com package. Run it once to install the portable
+  copy, then start `CalcDexPortable.exe`. The program keeps its
+  files in the package's `Data` folder, and an upgrade keeps
+  that folder.
+- `SHA256SUMS.txt` — the SHA-256 of both downloads; check your
+  copy against it before running.
+
+The program is unsigned (no code-signing certificate) — Windows may
+warn on first run; choose "More info", then "Run anyway", if you trust
+this build.
+
+## App preview
+
+![Age Calculator in the earlier CalcDex layout](docs/screenshots/age-calculator.png)
+
+Historical capture from 0.1.1. The current layout may differ.
+
 <details>
-<summary>Full guide and reference</summary>
+<summary>More screenshots</summary>
+
+![CalcDex: calculation log](docs/screenshots/calculation-log.png)
+
+</details>
+
+## Help and reference
+
+<details>
+<summary>Usage and troubleshooting</summary>
 
 ## TL;DR
 
@@ -191,6 +229,95 @@ constants and does not read or change settings or history. File exports and sett
 Add `--json` to sweeps (`--vary`), expression plots (`--plot`), or seeded
 practice problems to get one result object for a script. Plot points remain
 CSV inside the object. Without `--json` those commands keep their usual output.
+
+## Calculation log
+
+Every successful calculation is saved automatically — whether you
+ran it in the window or on the command line — so classwork, lab
+results and estimates (SEAN's original request was for age
+calculations) can be found again later:
+
+- The saved entries live in the **History rail** docked on the
+  right of the window, newest first (header **LOG** shows/hides
+  it; on narrow windows the same history opens in the centre).
+  **RE-OPEN** on an entry loads that calculator with its inputs
+  restored; **CLEAR LOG** empties the log — but first saves it
+  to `history-backup.txt`, and **RESTORE CLEARED LOG** (shown
+  when a backup exists) undoes the clear.
+- Or from the command line: `CalcDex --log` prints the log,
+  `CalcDex --clear-log` empties it (with the same backup) and
+  `CalcDex --restore-log` undoes the clear.
+- Entries are kept in `data\history.txt` beside the program (plain text:
+  time, calculator, inputs — dates in MM/DD/YYYY form — and result).
+  Only the newest 500 entries are kept; log timestamps are UTC.
+  Failed calculations are never logged.
+
+## Privacy & network
+
+CalcDex works fully offline and collects nothing. It makes **no
+network connection at all** unless you press **Check for
+updates** in the HELP panel (or run `CalcDex --check-update`),
+or switch on "Check for updates at startup" in the HELP panel
+(default OFF). The check only reads the newest release version
+from github.com and shows you the release page if it is newer —
+it never downloads or installs anything by itself.
+
+## Requirements & building
+
+- Windows 10/11 for the shipped program (it is a standard Windows
+  .exe; it also builds and runs on Linux for development).
+- To build from source: a recent Rust toolchain, then:
+  `cargo build --release` — and the full check is
+  `cargo fmt + cargo clippy --all-targets + cargo test --locked`.
+
+## Screenshots
+
+Real captures during testing, taken during the v0.1.1 field
+test (2026-10-25). They show the OLD left column — v0.1.2 makes the
+lists brighter, larger, and single-line; a fresh main-window capture
+after the readability fix is still needed.
+
+![Age Calculator in v0.1.1 — merged Birth Date and End Date fields with format hints and Today? buttons](docs/screenshots/age-calculator.png)
+
+*Age Calculator (v0.1.1 capture): one MM/DD/YYYY box per date, the
+format hint under each field, and a Today? button beside each date.
+The result shown — 06/04/1977 to 10/26/2026 = 49 years / 18,041
+days / 2,577 weeks — was independently re-checked and is exactly
+right.*
+
+![Calculation Log in v0.1.1](docs/screenshots/calculation-log.png)
+
+*Calculation Log (v0.1.1 capture): every calculation is saved
+automatically; RE-OPEN restores an entry's calculator and inputs,
+CLEAR LOG empties the log. Timestamps are UTC.*
+
+**Captures still needed (real ones only, no placeholders):** a fresh
+main-window shot of **v0.4.0** showing the Design 3 layout with the
+rigour features (mode rail, display with its format/copy/spec rows,
+history rail, hints under the fields), ideally one at full width
+and one narrow enough that the history rail has collapsed.
+
+## Limitations (honest)
+
+- Formula calculators only: the very specialised Omni pages that need
+  live data (currency exchange rates, weather, stock prices), big
+  lookup tables (tax brackets by country/year), medical diagnosis, or
+  drawing graphs are not in v0.1 — they are listed in
+  `docs/ROADMAP.md`, not silently dropped.
+- Health and building results are estimates from the standard
+  published formulas named in each calculator. They are not medical
+  or engineering advice.
+- See `docs/PARITY.md` for category-by-category scoring from test
+  evidence.
+
+## License
+
+MIT — see `LICENSE`. Free software; use it, share it, change it.
+
+</details>
+
+<details>
+<summary>Versions and roadmap</summary>
 
 ## New in v0.10.0 — unit-aware expressions
 
@@ -504,108 +631,5 @@ the original is left untouched as the backup of the move. The window and the
 command line read and write the SAME file — it is the shared
 source of truth, so a calculator you star or run on the command
 line is starred and remembered in the window too.
-
-## Calculation log
-
-Every successful calculation is saved automatically — whether you
-ran it in the window or on the command line — so classwork, lab
-results and estimates (SEAN's original request was for age
-calculations) can be found again later:
-
-- The saved entries live in the **History rail** docked on the
-  right of the window, newest first (header **LOG** shows/hides
-  it; on narrow windows the same history opens in the centre).
-  **RE-OPEN** on an entry loads that calculator with its inputs
-  restored; **CLEAR LOG** empties the log — but first saves it
-  to `history-backup.txt`, and **RESTORE CLEARED LOG** (shown
-  when a backup exists) undoes the clear.
-- Or from the command line: `CalcDex --log` prints the log,
-  `CalcDex --clear-log` empties it (with the same backup) and
-  `CalcDex --restore-log` undoes the clear.
-- Entries are kept in `data\history.txt` beside the program (plain text:
-  time, calculator, inputs — dates in MM/DD/YYYY form — and result).
-  Only the newest 500 entries are kept; log timestamps are UTC.
-  Failed calculations are never logged.
-
-## Privacy & network
-
-CalcDex works fully offline and collects nothing. It makes **no
-network connection at all** unless you press **Check for
-updates** in the HELP panel (or run `CalcDex --check-update`),
-or switch on "Check for updates at startup" in the HELP panel
-(default OFF). The check only reads the newest release version
-from github.com and shows you the release page if it is newer —
-it never downloads or installs anything by itself.
-
-## Requirements & building
-
-- Windows 10/11 for the shipped program (it is a standard Windows
-  .exe; it also builds and runs on Linux for development).
-- To build from source: a recent Rust toolchain, then:
-  `cargo build --release` — and the full check is
-  `cargo fmt + cargo clippy --all-targets + cargo test --locked`.
-
-## Install
-
-Every release ships one 64-bit (x64) build in two forms, plus
-a checksum file:
-
-- `CalcDex-v{version}-x64-Setup.exe` — the installer (per-user,
-  no admin; installs to %LOCALAPPDATA%\Programs\CalcDex).
-- `CalcDexPortable_{version}.paf.exe` — the portable build: a
-  PortableApps.com package. Run it once to install the portable
-  copy, then start `CalcDexPortable.exe`. The program keeps its
-  files in the package's `Data` folder, and an upgrade keeps
-  that folder.
-- `SHA256SUMS.txt` — the SHA-256 of both downloads; check your
-  copy against it before running.
-
-The program is unsigned (no code-signing certificate) — Windows may
-warn on first run; choose "More info", then "Run anyway", if you trust
-this build.
-
-## Screenshots
-
-Real captures during testing, taken during the v0.1.1 field
-test (2026-10-25). They show the OLD left column — v0.1.2 makes the
-lists brighter, larger, and single-line; a fresh main-window capture
-after the readability fix is still needed.
-
-![Age Calculator in v0.1.1 — merged Birth Date and End Date fields with format hints and Today? buttons](docs/screenshots/age-calculator.png)
-
-*Age Calculator (v0.1.1 capture): one MM/DD/YYYY box per date, the
-format hint under each field, and a Today? button beside each date.
-The result shown — 06/04/1977 to 10/26/2026 = 49 years / 18,041
-days / 2,577 weeks — was independently re-checked and is exactly
-right.*
-
-![Calculation Log in v0.1.1](docs/screenshots/calculation-log.png)
-
-*Calculation Log (v0.1.1 capture): every calculation is saved
-automatically; RE-OPEN restores an entry's calculator and inputs,
-CLEAR LOG empties the log. Timestamps are UTC.*
-
-**Captures still needed (real ones only, no placeholders):** a fresh
-main-window shot of **v0.4.0** showing the Design 3 layout with the
-rigour features (mode rail, display with its format/copy/spec rows,
-history rail, hints under the fields), ideally one at full width
-and one narrow enough that the history rail has collapsed.
-
-## Limitations (honest)
-
-- Formula calculators only: the very specialised Omni pages that need
-  live data (currency exchange rates, weather, stock prices), big
-  lookup tables (tax brackets by country/year), medical diagnosis, or
-  drawing graphs are not in v0.1 — they are listed in
-  `docs/ROADMAP.md`, not silently dropped.
-- Health and building results are estimates from the standard
-  published formulas named in each calculator. They are not medical
-  or engineering advice.
-- See `docs/PARITY.md` for category-by-category scoring from test
-  evidence.
-
-## License
-
-MIT — see `LICENSE`. Free software; use it, share it, change it.
 
 </details>
