@@ -9,7 +9,7 @@ use calcdex::rigour::{
     dimension_warning, eval_expression, format_copy, format_decimals, format_engineering,
     format_sig_figs_r, infer_sig_figs, latest_tag_from_json, parse_field_value, parse_quantity,
     parse_quantity_to, spec_check, spec_check_measurements, spec_measurements_for_calc,
-    spec_verdict_lines, AngleMode, CopyFormat, DisplayFormat,
+    spec_measurements_for_text, spec_verdict_lines, AngleMode, CopyFormat, DisplayFormat,
     DisplayMode, RoundingMode, HELP_TEXT,
 };
 use calcdex::settings::{parse_settings, serialize_settings, Settings};
@@ -328,6 +328,40 @@ fn spec_check_pass_fail_and_inclusive_limits() {
 }
 
 #[test]
+fn selected_spec_check_uses_raw_values_beyond_beams() {
+    let calc = calc("circle");
+    let args = [5.0];
+    let out = run_calc("circle", &args).unwrap();
+    assert!(out.contains("78.539816"), "{out}");
+    let measurements = spec_measurements_for_calc(&calc, &args, &out);
+    let area = spec_check_measurements(&measurements, "area", "", 78.5398162, 78.6).unwrap();
+    assert!(
+        area[0].pass,
+        "raw circle area should clear the boundary: {area:?}"
+    );
+    assert!(area[0].value > 78.5398162, "{area:?}");
+    assert_eq!(
+        run_calc("circle", &args).unwrap(),
+        out,
+        "Spec Check's private raw rerun must not change normal display text"
+    );
+}
+
+#[test]
+fn selected_spec_check_uses_raw_expression_values() {
+    let calc = calc("expression-calculator");
+    let out = run_text_calc("expression-calculator", "sin(1)", false).unwrap();
+    let measurements = spec_measurements_for_text(&calc, "sin(1)", false, &out);
+    let result =
+        spec_check_measurements(&measurements, "result", "", 0.841470984805, 0.85).unwrap();
+    assert!(
+        result[0].pass,
+        "raw expression value should clear the boundary: {result:?}"
+    );
+    assert!(result[0].value > 0.841470984805, "{result:?}");
+}
+
+#[test]
 fn selected_spec_check_is_unit_aware_and_uses_raw_beam_values() {
     let calc = calc("beam-bending");
     // The printed stress rounds to 6 MPa, but the raw value is just below
@@ -337,8 +371,12 @@ fn selected_spec_check_is_unit_aware_and_uses_raw_beam_values() {
     assert!(out.contains("= 6 MPa"), "{out}");
     let measurements = spec_measurements_for_calc(&calc, &args, &out);
     let stress = spec_check_measurements(&measurements, "stress", "MPa", 6.0, 6.0).unwrap();
-    assert!(!stress[0].pass, "raw stress must be below 6 MPa: {stress:?}");
-    let deflection = spec_check_measurements(&measurements, "deflection", "mm", 0.19, 0.21).unwrap();
+    assert!(
+        !stress[0].pass,
+        "raw stress must be below 6 MPa: {stress:?}"
+    );
+    let deflection =
+        spec_check_measurements(&measurements, "deflection", "mm", 0.19, 0.21).unwrap();
     assert!(deflection[0].pass, "{deflection:?}");
     assert!(spec_check_measurements(&measurements, "deflection", "MPa", 0.0, 1.0).is_err());
     assert!(spec_check_measurements(&measurements, "deflection", "", 0.0, 1.0).is_err());
@@ -549,7 +587,11 @@ fn cli_v040_end_to_end() {
     beam_json.extend(["--json", "--stateless"]);
     let out = cli(&beam_json, &dir);
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(text.contains("\"spec\""), "{text}");
     assert!(text.contains("\"unit\":\"MPa\""), "{text}");
     assert!(text.contains("\"pass\":false"), "{text}");

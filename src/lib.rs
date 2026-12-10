@@ -350,8 +350,37 @@ pub fn finite(v: f64) -> Result<f64, String> {
     }
 }
 
+thread_local! {
+    /// Set only while Spec Check asks a calculator to render a private
+    /// full-precision copy of its output. Normal screen, log and export
+    /// formatting remains unchanged; the second render lets the checker
+    /// recover the f64 values before display rounding is applied.
+    static RAW_CALCULATION_OUTPUT: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// Run a calculator-rendering closure with display helpers switched to
+/// round-trip f64 text. This is deliberately scoped so a Spec Check cannot
+/// leak raw formatting into the user's screen or saved worksheets.
+pub fn with_raw_calculation_output<T>(f: impl FnOnce() -> T) -> T {
+    let previous = RAW_CALCULATION_OUTPUT.with(|flag| {
+        let previous = flag.get();
+        flag.set(true);
+        previous
+    });
+    let result = f();
+    RAW_CALCULATION_OUTPUT.with(|flag| flag.set(previous));
+    result
+}
+
+fn raw_calculation_output_enabled() -> bool {
+    RAW_CALCULATION_OUTPUT.with(std::cell::Cell::get)
+}
+
 /// Money format, 2 decimal places.
 pub fn m(x: f64) -> String {
+    if raw_calculation_output_enabled() {
+        return x.to_string();
+    }
     format!("{x:.2}")
 }
 
@@ -360,6 +389,9 @@ pub fn m(x: f64) -> String {
 /// nothing is rounded away silently for the academic/professional
 /// audience; calculators that present money or estimates say so.
 pub fn n(x: f64) -> String {
+    if raw_calculation_output_enabled() {
+        return x.to_string();
+    }
     if !x.is_finite() {
         return x.to_string();
     }
@@ -373,6 +405,9 @@ pub fn n(x: f64) -> String {
 
 /// Scientific notation, 6 decimal places (e.g. 6.022141e23).
 pub fn sci(x: f64) -> String {
+    if raw_calculation_output_enabled() {
+        return x.to_string();
+    }
     format!("{x:.6e}")
 }
 
@@ -383,6 +418,9 @@ pub fn sci(x: f64) -> String {
 /// can genuinely be that small or large — the Expression
 /// Calculator above all (photon energies, particle masses).
 pub fn n_full(x: f64) -> String {
+    if raw_calculation_output_enabled() {
+        return x.to_string();
+    }
     if x == 0.0 || !x.is_finite() {
         return n(x);
     }
@@ -398,6 +436,9 @@ pub fn n_full(x: f64) -> String {
 
 /// n with a fixed number of decimals, trimmed.
 pub fn nd(x: f64, dp: usize) -> String {
+    if raw_calculation_output_enabled() {
+        return x.to_string();
+    }
     let s = format!("{x:.dp$}");
     if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_string()

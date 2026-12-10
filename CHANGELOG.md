@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.10.3] - 2026-12-10
+
+- Generic and expression Spec Checks now rerun calculators in a private
+  full-precision mode, so selected and legacy checks do not depend on
+  rounded display text. The normal screen, log, and export formatting is
+  unchanged.
+- Exported calculation records preserve formula version, angle mode, and
+  custom-constant snapshots. Reopen and compare restore that context and
+  warn when a record is stale or predates the replay metadata.
+- Added regression coverage for raw circle and expression boundaries,
+  radians, custom constants, stale formula records, and masked demo exports.
+- Added a real Windows PortableApps package-to-package upgrade test and a
+  manually dispatched workflow for verifying that settings and history
+  survive an old-to-new upgrade.
+
 ## [0.10.2] - 2026-12-10
 
 - History restore now validates the complete backup before replacing
