@@ -10,8 +10,10 @@
 #
 # Both installers are executed. The old package creates real user data
 # through its launcher; the new package is then installed over the same
-# directory. The test intentionally leaves a failed installation behind
-# so the Windows filesystem state can be inspected.
+# directory. The test builds a test-only PortableApps.com Platform marker
+# so the real installers can take their documented unattended path, and
+# intentionally leaves a failed installation behind so the Windows
+# filesystem state can be inspected.
 
 [CmdletBinding()]
 param(
@@ -31,17 +33,117 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+function Find-TestTool([string]$name, [string[]]$candidates, [string[]]$searchRoots) {
+    $command = @(Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($command.Count -gt 0) {
+        return $command[0].Source
+    }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return $candidate
+        }
+    }
+    foreach ($root in $searchRoots) {
+        if ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
+            $found = Get-ChildItem -LiteralPath $root -Filter $name -File -Recurse `
+                -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) {
+                return $found.FullName
+            }
+        }
+    }
+    return $null
+}
+
+function Start-TestPortableAppsPlatform([string]$installRoot) {
+    # PortableApps.com Installer only honours /SILENT=true when it sees the
+    # real platform's marker executable and a running process with that name.
+    # A hosted runner has neither, so compile the test-only stand-in with the
+    # Windows SDK and C# compiler already present on windows-latest. This still
+    # exercises both real PAF installers, including their own upgrade rules;
+    # the stand-in only unlocks the installer's documented unattended path.
+    $programFilesX86 = ${env:ProgramFiles(x86)}
+    $programFiles = $env:ProgramFiles
+    $windowsKits = @(
+        if ($programFilesX86) { Join-Path $programFilesX86 'Windows Kits\10\bin' }
+        if ($programFiles) { Join-Path $programFiles 'Windows Kits\10\bin' }
+    )
+    $visualStudio = @(
+        if ($programFilesX86) { Join-Path $programFilesX86 'Microsoft Visual Studio' }
+        if ($programFiles) { Join-Path $programFiles 'Microsoft Visual Studio' }
+    )
+    $rc = Find-TestTool 'rc.exe' @() $windowsKits
+    $csc = Find-TestTool 'csc.exe' @(
+        if ($env:WINDIR) { Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe' }
+        if ($env:WINDIR) { Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
+    ) $visualStudio
+    if ([string]::IsNullOrWhiteSpace($rc) -or [string]::IsNullOrWhiteSpace($csc)) {
+        throw "The Windows runner has no Windows resource compiler and C# compiler for the test-only PortableApps platform stand-in (rc=$rc, csc=$csc)."
+    }
+
+    $platformDir = Join-Path $installRoot 'PortableApps\PortableApps.com'
+    $buildDir = Join-Path $platformDir 'test-platform-build'
+    New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+    $stub = Join-Path $platformDir 'PortableAppsPlatform.exe'
+    $resource = Join-Path $buildDir 'fake-portableapps-platform.res'
+    $resourceSource = Join-Path $PSScriptRoot 'fake-portableapps-platform.rc'
+    $programSource = Join-Path $PSScriptRoot 'fake-portableapps-platform.cs'
+    foreach ($source in @($resourceSource, $programSource)) {
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            throw "The test-only PortableApps platform source is missing: $source"
+        }
+    }
+
+    Write-Host "Building test-only PortableApps platform marker with $rc and $csc"
+    $resourceOutput = & $rc '/nologo' '/fo' $resource $resourceSource 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $resource -PathType Leaf)) {
+        throw "Could not compile the test-only PortableApps platform version resource. rc output: $($resourceOutput -join "`n")"
+    }
+    $programOutput = & $csc '/nologo' '/target:winexe' "/out:$stub" "/win32res:$resource" $programSource 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stub -PathType Leaf)) {
+        throw "Could not compile the test-only PortableApps platform marker. csc output: $($programOutput -join "`n")"
+    }
+
+    $platform = Start-Process -FilePath $stub -WorkingDirectory $platformDir -PassThru
+    Start-Sleep -Milliseconds 250
+    if ($platform.HasExited) {
+        throw "The test-only PortableApps platform marker exited immediately with code $($platform.ExitCode)."
+    }
+    return $platform
+}
+
+function Stop-TestPortableAppsPlatform($platform) {
+    if ($null -eq $platform) {
+        return
+    }
+    try {
+        if (-not $platform.HasExited) {
+            $platform.Kill($true)
+        }
+        $platform.WaitForExit()
+    } catch {
+        try {
+            Stop-Process -Id $platform.Id -Force -ErrorAction SilentlyContinue
+        } catch { }
+    }
+}
+
 function Invoke-PafInstaller([string]$package, [string]$destination) {
     $resolved = (Resolve-Path -LiteralPath $package).Path
     Write-Host "Installing $resolved into $destination"
-    # PAF installers are NSIS programs. Use the fully silent switches so
-    # the GitHub runner cannot leave a hidden license/confirmation dialog
-    # waiting forever, and keep an explicit timeout around the real
-    # installer process so a packaging regression becomes a failed test.
+    # PAF installers are NSIS programs. /SILENT=true is the PortableApps
+    # installer's own unattended switch; /VERYSILENT alone is not sufficient
+    # because the installer resets NSIS silent mode while it checks for the
+    # running platform. Keep an explicit timeout around the real installer
+    # process so a packaging regression becomes a failed test.
     $process = Start-Process -FilePath $resolved `
         -ArgumentList @(
             "/DESTINATION=$destination",
-            '/VERYSILENT',
+            '/SILENT=true',
+            '/AUTOCLOSE=true',
+            '/HIDEINSTALLER=true',
+            '/SILENTLANGUAGEMODE=never',
+            '/SILENT32BITMODE=never',
             '/SUPPRESSMSGBOXES',
             '/NOCANCEL',
             '/NORESTART'
@@ -97,7 +199,13 @@ if (Test-Path -LiteralPath $InstallRoot) {
 New-Item -ItemType Directory -Path $InstallRoot | Out-Null
 
 $completed = $false
+$platformProcess = $null
 try {
+    # PAF's unattended mode is enabled only when the PortableApps.com
+    # Platform is present and running. The marker is test-only; the two
+    # processes below are still the real downloaded PAF installers.
+    $platformProcess = Start-TestPortableAppsPlatform $InstallRoot
+
     # This is the actual old-package install, not a copy of a staged tree.
     Invoke-PafInstaller $OldPackage $InstallRoot
     $root = Find-PafRoot $InstallRoot
@@ -169,6 +277,7 @@ try {
     $completed = $true
 }
 finally {
+    Stop-TestPortableAppsPlatform $platformProcess
     if ($Keep -or -not $completed) {
         Write-Host "Keeping upgrade test directory for inspection: $InstallRoot"
     } else {
