@@ -173,6 +173,12 @@ try {
     }
     Write-Host 'GUI acceptance passed: minimum-size window, Projection mode, keyboard input, and calculation history.'
 }
+catch {
+    $failure = "GUI acceptance failed: $($_.Exception.Message)`n$($_.ScriptStackTrace)"
+    Add-Content -LiteralPath $transcriptPath -Value $failure -ErrorAction SilentlyContinue
+    Write-Host $failure
+    throw
+}
 finally {
     if ($null -ne $gui) {
         try {
