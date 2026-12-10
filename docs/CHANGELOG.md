@@ -33,6 +33,13 @@
   on so all three panes stay on screen together, and the top row
   wraps instead of clipping.
 
+### Changed
+- **The portable build is a PortableApps.com package
+  (v0.10.1).** Releases now ship
+  `CalcDexPortable_{version}.paf.exe` instead of the portable
+  zip. The launcher points the program's data folder at the
+  package's `Data` folder, and an upgrade keeps that folder.
+
 ## 0.9.0 — 2026-11-02
 
 **Engineering-contract conformance release.** No calculator
