@@ -656,18 +656,90 @@ pub fn format_copy(output: &str, fmt: CopyFormat) -> String {
 
 // ---------- #10 spec check ----------
 
+/// One result that can be checked against a specification. Units are
+/// deliberately part of the value, rather than decoration on a line of
+/// prose: a stress in MPa and a deflection in mm are different quantities
+/// even when they happen to be printed on the same calculator result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpecMeasurement {
+    pub label: String,
+    /// The unrounded value used for the comparison.
+    pub value: f64,
+    pub unit: String,
+}
+
+/// A selected result specification. The CLI and the GUI use the same
+/// `spec_check_measurements` engine; this is also a convenient description
+/// for callers that want to persist a check in a script or report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpecTarget {
+    pub label: String,
+    pub unit: String,
+    pub min: f64,
+    pub max: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpecVerdict {
     pub label: String,
+    /// The unrounded value that was compared, not a value re-parsed from
+    /// a rounded PASS/FAIL sentence.
     pub value: f64,
+    pub unit: String,
     pub pass: bool,
     pub note: String,
 }
 
-/// Extract a line's result value: the first number after the first
-/// ':' when the line has one (labelled results), else the number
-/// after the last '=' (equation-style results), else the first
-/// number. Steps lines (after a "Steps:" line) are not results.
+fn unit_key(unit: &str) -> String {
+    unit.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != '·' && *c != '*')
+        .collect()
+}
+
+/// Read a unit token immediately following a number. This intentionally
+/// accepts the small plain-text unit vocabulary CalcDex prints (MPa, mm,
+/// m^4, N/m, % and so on), without treating punctuation at the end of a
+/// sentence as a unit.
+fn unit_after(text: &str, start: usize) -> (String, usize) {
+    let mut end = start;
+    for (offset, ch) in text[start..].char_indices() {
+        let allowed = ch.is_ascii_alphabetic()
+            || ch.is_ascii_digit()
+            || matches!(ch, '%' | '/' | '^' | '·' | 'µ' | 'Ω');
+        if !allowed {
+            break;
+        }
+        end = start + offset + ch.len_utf8();
+    }
+    (text[start..end].to_string(), end)
+}
+
+fn sentence_ranges(line: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'.' && bytes[i + 1].is_ascii_whitespace() {
+            ranges.push((start, i));
+            start = i + 2;
+            while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+                start += 1;
+            }
+        }
+        i += 1;
+    }
+    if start < line.len() {
+        ranges.push((start, line.len()));
+    }
+    ranges
+}
+
+/// Extract the primary numeric value from a plain result line. This is the
+/// compatibility fallback for outputs such as `BMI: 22.7.` that have no
+/// equals sign.
 fn line_result_value(line: &str) -> Option<(String, f64)> {
     let spans = number_spans(line);
     if spans.is_empty() {
@@ -675,88 +747,350 @@ fn line_result_value(line: &str) -> Option<(String, f64)> {
     }
     let pick = |idx: usize| line[spans[idx].0..spans[idx].1].parse::<f64>().ok();
     if let Some(colon) = line.find(':') {
-        if let Some(idx) = spans.iter().position(|(s, _)| *s > colon) {
-            let label = line[..colon].trim().to_string();
-            return pick(idx).map(|v| (label, v));
+        if let Some(idx) = spans.iter().position(|(start, _)| *start > colon) {
+            return pick(idx).map(|value| (line[..colon].trim().to_string(), value));
         }
     }
-    if line.contains('=') {
+    if let Some(equal) = line.rfind('=') {
         let idx = spans.len() - 1;
-        let label = line[..line.rfind('=').unwrap()].trim().to_string();
-        return pick(idx).map(|v| (label, v));
+        return pick(idx).map(|value| (line[..equal].trim().to_string(), value));
     }
     let label = line.trim().chars().take(48).collect::<String>();
-    pick(0).map(|v| (label, v))
+    pick(0).map(|value| (label, value))
 }
 
-/// Compare every numeric result line against [min, max] (#10).
-/// Limits are INCLUSIVE: a value exactly on a limit PASSes.
-pub fn spec_check(output: &str, min: f64, max: f64) -> Vec<SpecVerdict> {
+/// Extract labelled result values and their printed units. Only values to
+/// the right of `=` or `:` are considered, and the first `Steps:` line ends
+/// extraction. Thus working equations do not accidentally become separate
+/// specifications. A calculator-specific raw-value path below replaces
+/// rounded text where a result has multiple unit-bearing values.
+pub fn spec_measurements(output: &str) -> Vec<SpecMeasurement> {
     let mut out = Vec::new();
-    let mut in_steps = false;
     for line in output.lines() {
         if line.trim_start().starts_with("Steps:") {
-            in_steps = true;
+            break;
         }
-        if in_steps {
-            continue;
+        let mut line_had_result = false;
+        for (start, end) in sentence_ranges(line) {
+            let sentence = &line[start..end];
+            let Some(first_eq) = sentence.find('=') else {
+                continue;
+            };
+            let raw_label = sentence[..first_eq]
+                .trim()
+                .trim_end_matches(':')
+                .trim();
+            if raw_label.is_empty() {
+                continue;
+            }
+            let mut search = first_eq + 1;
+            while search < sentence.len() {
+                let tail = &sentence[search..];
+                let Some((number_start, number_end)) = number_spans(tail).into_iter().next()
+                else {
+                    break;
+                };
+                let absolute_start = search + number_start;
+                let absolute_end = search + number_end;
+                let Ok(value) = sentence[absolute_start..absolute_end].parse::<f64>() else {
+                    search = absolute_end.max(search + 1);
+                    continue;
+                };
+                let (unit, unit_end) = unit_after(sentence, absolute_end);
+                out.push(SpecMeasurement {
+                    label: raw_label.to_string(),
+                    value,
+                    unit,
+                });
+                line_had_result = true;
+                search = unit_end.max(absolute_end + 1);
+                // Do not scan numbers before another '='. A formula's
+                // constants are not result values.
+                if let Some(next_eq) = sentence[search..].find('=') {
+                    search += next_eq + 1;
+                } else {
+                    break;
+                }
+            }
         }
-        let Some((label, value)) = line_result_value(line) else {
-            continue;
-        };
-        let (pass, note) = if value < min {
-            (
-                false,
-                format!(
-                    "{} is below the minimum {} by {}",
-                    crate::n(value),
-                    crate::n(min),
-                    crate::n(min - value)
-                ),
-            )
-        } else if value > max {
-            (
-                false,
-                format!(
-                    "{} is above the maximum {} by {}",
-                    crate::n(value),
-                    crate::n(max),
-                    crate::n(value - max)
-                ),
-            )
-        } else {
-            (
-                true,
-                format!(
-                    "{} is inside [{}, {}]",
-                    crate::n(value),
-                    crate::n(min),
-                    crate::n(max)
-                ),
-            )
-        };
-        out.push(SpecVerdict {
-            label,
-            value,
-            pass,
-            note,
-        });
+        if !line_had_result {
+            // The common `Label: value` form has no equals sign.
+            if let Some((label, value)) = line_result_value(line) {
+                let colon = line.find(':');
+                let unit = colon
+                    .map(|at| {
+                        let spans = number_spans(&line[at + 1..]);
+                        spans
+                            .first()
+                            .map(|(_, end)| unit_after(&line[at + 1..], *end).0)
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                out.push(SpecMeasurement { label, value, unit });
+            }
+        }
     }
     out
+}
+
+/// The result set used by the spec checker. Beam bending is the one
+/// calculator whose printed line deliberately shows two different units
+/// and rounds the stress headline. Its values are recomputed from the
+/// already parsed inputs so a boundary decision uses the same unrounded
+/// numbers as the calculator, never its six-decimal display text.
+pub fn spec_measurements_for_calc(
+    calc: &Calc,
+    args: &[f64],
+    output: &str,
+) -> Vec<SpecMeasurement> {
+    if calc.id == "beam-bending" && args.len() >= 7 {
+        let l = args[0];
+        let p = args[1];
+        let e_gpa = if args[2] > 0.0 {
+            args[2]
+        } else {
+            crate::engineers::material_by_code(args[3])
+                .map(|material| material.youngs)
+                .unwrap_or(args[2])
+        };
+        let section = args[4];
+        let b = args[5];
+        let h = args[6];
+        let (inertia, c) = if section == 1.0 {
+            (b * h.powi(3) / 12.0, h / 2.0)
+        } else {
+            (std::f64::consts::PI * b.powi(4) / 64.0, b / 2.0)
+        };
+        let e_pa = e_gpa * 1.0e9;
+        if inertia > 0.0 && e_pa > 0.0 {
+            let moment = p * l / 4.0;
+            let stress_mpa = moment * c / inertia / 1.0e6;
+            let deflection_m = p * l.powi(3) / (48.0 * e_pa * inertia);
+            return vec![
+                SpecMeasurement {
+                    label: "Max bending stress".to_string(),
+                    value: stress_mpa,
+                    unit: "MPa".to_string(),
+                },
+                SpecMeasurement {
+                    label: "Midspan deflection".to_string(),
+                    value: deflection_m,
+                    unit: "m".to_string(),
+                },
+                SpecMeasurement {
+                    label: "Midspan deflection".to_string(),
+                    value: deflection_m * 1000.0,
+                    unit: "mm".to_string(),
+                },
+            ];
+        }
+    }
+    spec_measurements(output)
+}
+
+fn result_matches(measurement: &SpecMeasurement, target_label: &str) -> bool {
+    let wanted = target_label.trim().to_ascii_lowercase();
+    let actual = measurement.label.trim().to_ascii_lowercase();
+    !wanted.is_empty() && (actual == wanted || actual.contains(&wanted) || wanted.contains(&actual))
+}
+
+fn check_value(label: &str, value: f64, unit: &str, min: f64, max: f64) -> SpecVerdict {
+    let shown_value = if unit.trim().is_empty() {
+        crate::n(value)
+    } else {
+        format!("{} {}", crate::n(value), unit)
+    };
+    let (pass, note) = if value < min {
+        (
+            false,
+            format!(
+                "{} is below the minimum {} by {}",
+                shown_value,
+                crate::n(min),
+                crate::n(min - value)
+            ),
+        )
+    } else if value > max {
+        (
+            false,
+            format!(
+                "{} is above the maximum {} by {}",
+                shown_value,
+                crate::n(max),
+                crate::n(value - max)
+            ),
+        )
+    } else {
+        (
+            true,
+            format!(
+                "{} is inside [{}, {}]",
+                shown_value,
+                crate::n(min),
+                crate::n(max)
+            ),
+        )
+    };
+    SpecVerdict {
+        label: label.to_string(),
+        value,
+        unit: unit.to_string(),
+        pass,
+        note,
+    }
+}
+
+/// Check one selected labelled result. An explicitly requested unit must
+/// match exactly after harmless typography normalization; no conversion is
+/// guessed. If a label has several units (for example beam deflection in m
+/// and mm), omitting the unit is refused instead of applying one limit to
+/// all of them.
+pub fn spec_check_measurements(
+    measurements: &[SpecMeasurement],
+    target_label: &str,
+    target_unit: &str,
+    min: f64,
+    max: f64,
+) -> Result<Vec<SpecVerdict>, String> {
+    if min > max {
+        return Err("The specification minimum must be no greater than its maximum.".into());
+    }
+    let labelled: Vec<&SpecMeasurement> = measurements
+        .iter()
+        .filter(|measurement| result_matches(measurement, target_label))
+        .collect();
+    if labelled.is_empty() {
+        return Err(format!(
+            "No result named '{}' is available to check.",
+            target_label.trim()
+        ));
+    }
+    let wanted_unit = unit_key(target_unit);
+    let selected: Vec<&SpecMeasurement> = if wanted_unit.is_empty() {
+        let units: Vec<String> = labelled
+            .iter()
+            .map(|measurement| unit_key(&measurement.unit))
+            .filter(|unit| !unit.is_empty())
+            .collect();
+        let mut unique = units.clone();
+        unique.sort();
+        unique.dedup();
+        if unique.len() > 1 {
+            return Err(format!(
+                "Result '{}' has more than one unit ({}); select the unit to check.",
+                target_label.trim(),
+                unique.join(", ")
+            ));
+        }
+        labelled
+    } else {
+        labelled
+            .into_iter()
+            .filter(|measurement| unit_key(&measurement.unit) == wanted_unit)
+            .collect()
+    };
+    if selected.is_empty() {
+        let available = measurements
+            .iter()
+            .filter(|measurement| result_matches(measurement, target_label))
+            .map(|measurement| {
+                if measurement.unit.is_empty() {
+                    "unitless".to_string()
+                } else {
+                    measurement.unit.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        return Err(format!(
+            "Result '{}' is not available in {}; available units: {}.",
+            target_label.trim(),
+            target_unit.trim(),
+            available.join(", ")
+        ));
+    }
+    Ok(selected
+        .into_iter()
+        .map(|measurement| {
+            check_value(
+                &measurement.label,
+                measurement.value,
+                &measurement.unit,
+                min,
+                max,
+            )
+        })
+        .collect())
+}
+
+/// Backward-compatible check for callers that only have a block of text.
+/// It now uses the same inclusive limit rules and carries any unit found in
+/// the text, but keeps the original all-result-lines behaviour.
+pub fn spec_check(output: &str, min: f64, max: f64) -> Vec<SpecVerdict> {
+    spec_measurements(output)
+        .into_iter()
+        .map(|measurement| {
+            check_value(
+                &measurement.label,
+                measurement.value,
+                &measurement.unit,
+                min,
+                max,
+            )
+        })
+        .collect()
 }
 
 pub fn spec_verdict_lines(output: &str, min: f64, max: f64) -> Vec<String> {
     spec_check(output, min, max)
         .iter()
         .map(|v| {
+            let shown_label = if v.unit.is_empty() {
+                v.label.clone()
+            } else {
+                format!("{} ({})", v.label, v.unit)
+            };
             format!(
                 "{}: {} — {}",
                 if v.pass { "PASS" } else { "FAIL" },
-                v.label,
+                shown_label,
                 v.note
             )
         })
         .collect()
+}
+
+/// The selected-result form used by both the desktop result tools and the
+/// command line. The raw calculator values are supplied by the caller so a
+/// JSON automation client receives exactly the same verdict as the human
+/// output.
+pub fn spec_verdict_lines_for_calc(
+    calc: &Calc,
+    args: &[f64],
+    output: &str,
+    target: &SpecTarget,
+) -> Result<Vec<String>, String> {
+    Ok(spec_check_measurements(
+        &spec_measurements_for_calc(calc, args, output),
+        &target.label,
+        &target.unit,
+        target.min,
+        target.max,
+    )?
+    .iter()
+    .map(|v| {
+        let shown_label = if v.unit.is_empty() {
+            v.label.clone()
+        } else {
+            format!("{} ({})", v.label, v.unit)
+        };
+        format!(
+            "{}: {} — {}",
+            if v.pass { "PASS" } else { "FAIL" },
+            shown_label,
+            v.note
+        )
+    })
+    .collect())
 }
 
 // ---------- #38 constants library (CODATA 2018) ----------

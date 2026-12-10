@@ -894,6 +894,76 @@ pub fn backup_history_to(path: &std::path::Path) -> std::io::Result<Vec<LogEntry
     Ok(entries)
 }
 
+/// The normal history loader is intentionally forgiving so one damaged
+/// line does not stop the application opening. Restore is different: it is
+/// about to replace the live log, so reject malformed escapes, bad field
+/// shapes, invalid pin markers and records without the identity fields that
+/// CalcDex itself always writes.
+fn parse_history_entry_strict(line: &str) -> Option<LogEntry> {
+    let mut fields = 1usize;
+    let mut last_separator = None;
+    let mut chars = line.char_indices();
+    while let Some((index, ch)) = chars.next() {
+        if ch == '\\' {
+            match chars.next().map(|(_, escaped)| escaped) {
+                Some('\\' | 'n' | 'r' | 't' | 'p') => {}
+                _ => return None,
+            }
+        } else if ch == '|' {
+            fields += 1;
+            last_separator = Some(index);
+        }
+    }
+    if !matches!(fields, 6 | 8 | 9) {
+        return None;
+    }
+    if fields == 9 && line.get(last_separator? + 1..)? != "1" {
+        return None;
+    }
+    let entry = parse_entry(line)?;
+    if entry.timestamp.trim().is_empty()
+        || entry.id.trim().is_empty()
+        || entry.name.trim().is_empty()
+    {
+        return None;
+    }
+    Some(entry)
+}
+
+/// Read a backup for a restore operation without silently treating a
+/// missing, unreadable or corrupt file as an empty history. Ordinary
+/// startup loading remains deliberately tolerant — one bad line should
+/// not prevent the application from opening — but restore is destructive
+/// to the current log and therefore uses this strict path.
+fn load_history_backup_strict(path: &std::path::Path) -> std::io::Result<Vec<LogEntry>> {
+    let backup = std::fs::read_to_string(path).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("could not read backup {}: {error}", path.display()),
+        )
+    })?;
+    let mut entries = Vec::new();
+    for (line_number, line) in backup.lines().enumerate() {
+        // Empty lines are harmless and are accepted so a manually
+        // inspected backup can still be restored without editing it.
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some(entry) = parse_history_entry_strict(line) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "backup {} has an invalid history record on line {}",
+                    path.display(),
+                    line_number + 1
+                ),
+            ));
+        };
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 /// Clear the log at `path`, first writing its current contents to
 /// the backup file in the same folder (the undo copy).
 pub fn clear_history_with_backup_at(path: &std::path::Path) -> std::io::Result<()> {
@@ -907,13 +977,17 @@ pub fn clear_history_with_backup() -> std::io::Result<()> {
 }
 
 /// Undo the last clear: restore the backup into the log at `path`.
+///
+/// The backup is validated completely before the current log is
+/// touched. A missing/unreadable/corrupt backup therefore returns a
+/// diagnostic error and leaves every current entry in place.
 /// Returns the restored entries.
 pub fn restore_history_backup_at(path: &std::path::Path) -> std::io::Result<Vec<LogEntry>> {
     let backup = match path.parent() {
         Some(dir) => dir.join("history-backup.txt"),
         None => std::path::PathBuf::from("history-backup.txt"),
     };
-    let entries = load_history_from(&backup);
+    let entries = load_history_backup_strict(&backup)?;
     save_history_to(path, &entries)?;
     Ok(entries)
 }
@@ -923,10 +997,15 @@ pub fn restore_history_backup() -> std::io::Result<Vec<LogEntry>> {
     restore_history_backup_at(&history_path())
 }
 
-/// Whether a non-empty cleared-log backup exists (for the GUI's
-/// RESTORE CLEARED LOG button).
+/// Whether a cleared-log backup exists for the GUI's RESTORE CLEARED
+/// LOG button. Existence, rather than parsed entry count, is important:
+/// an empty backup is a valid backup of an empty log, while a corrupt
+/// non-empty backup should remain visible so the GUI can explain why
+/// restore was refused.
 pub fn history_backup_exists() -> bool {
-    !load_history_from(&history_backup_path()).is_empty()
+    std::fs::metadata(history_backup_path())
+        .map(|metadata| metadata.is_file())
+        .unwrap_or(false)
 }
 
 /// Build a log entry for a successful run.

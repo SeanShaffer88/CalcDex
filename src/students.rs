@@ -968,7 +968,16 @@ pub fn solution_text(calc: &Calc, args: &[f64], output: &str, deeper: bool) -> S
     let toks = display_tokens(calc, args);
     let mut s = String::new();
     s.push_str(&format!("{} — worked solution (CalcDex)\n\n", calc.name));
+    s.push_str(&format!("Formula version: CalcDex registry {}\n", env!("CARGO_PKG_VERSION")));
+    s.push_str(&format!("Calculator id: {}\n", calc.id));
     s.push_str(&format!("Formula: {}\n", formula_for(calc)));
+    s.push_str(&format!("Assumptions and scope: {}\n", calc.desc));
+    s.push_str("\nRecord (reopen with CalcDex --reopen):\n");
+    s.push_str(&format!("record_calculator_id={}\n", calc.id));
+    for token in &toks {
+        s.push_str(&format!("record_input={}\n", token.replace('\n', "\\n")));
+    }
+    s.push_str("\nInput units are included in each field label below; results retain the calculator's displayed units.\n");
     let glossary = glossary_for(calc);
     if !glossary.is_empty() {
         s.push_str("Symbols: ");
@@ -981,10 +990,11 @@ pub fn solution_text(calc: &Calc, args: &[f64], output: &str, deeper: bool) -> S
         );
         s.push('\n');
     }
-    s.push_str("\nInputs:\n");
+    s.push_str("\nInputs and units:\n");
     for (f, t) in fields.iter().zip(toks.iter()) {
         s.push_str(&format!("  {f}: {t}\n"));
     }
+    s.push_str("\nResults (full precision):\n");
     s.push_str("\nWorking and result:\n");
     if deeper {
         s.push_str(&deeper_steps(calc, args, output));
@@ -997,8 +1007,15 @@ pub fn solution_text(calc: &Calc, args: &[f64], output: &str, deeper: bool) -> S
 
 /// The worked solution for a text (expression) run (#18).
 pub fn solution_text_for_text(name: &str, text: &str, output: &str) -> String {
+    let id = if name == "Expression Calculator" {
+        "expression-calculator"
+    } else {
+        "text-calculator"
+    };
+    let record_text = text.replace('\\', "\\\\").replace('\n', "\\n");
     format!(
-        "{name} — worked solution (CalcDex)\n\nExpression: {text}\n\nWorking and result:\n{output}\n"
+        "{name} — worked solution (CalcDex)\n\nFormula version: CalcDex registry {}\nCalculator id: {id}\nAssumptions and scope: the expression is evaluated exactly as entered, with the selected angle mode.\n\nRecord (reopen with CalcDex --reopen):\nrecord_calculator_id={id}\nrecord_input={record_text}\n\nExpression: {text}\n\nResults (full precision):\n\nWorking and result:\n{output}\n",
+        env!("CARGO_PKG_VERSION")
     )
 }
 

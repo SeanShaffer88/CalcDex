@@ -274,6 +274,87 @@ fn json_run_prints_one_object() {
 }
 
 #[test]
+fn exported_calculations_can_be_reopened_and_compared() {
+    let dir = temp_dir("reopen-compare");
+    let first = dir.join("first.txt");
+    let second = dir.join("second.txt");
+    let out = run_cli(
+        &dir,
+        &["bmi", "70", "175", "--export", first.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run_cli(
+        &dir,
+        &["bmi", "80", "175", "--export", second.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run_cli(&dir, &["--reopen", first.to_str().unwrap(), "--json", "--stateless"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let reopened = String::from_utf8(out.stdout).unwrap();
+    assert!(reopened.contains("22.86"), "{reopened}");
+    let out = run_cli(
+        &dir,
+        &[
+            "--compare",
+            first.to_str().unwrap(),
+            second.to_str().unwrap(),
+            "--json",
+            "--stateless",
+        ],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let compared = String::from_utf8(out.stdout).unwrap();
+    assert!(compared.contains("compare"), "{compared}");
+    assert!(compared.contains("22.86") && compared.contains("26.12"), "{compared}");
+}
+
+#[test]
+fn demo_json_export_masks_answers_in_the_file_too() {
+    let dir = temp_dir("demo-json-export");
+    let export = dir.join("worksheet.txt");
+    let out = run_cli(
+        &dir,
+        &[
+            "bmi",
+            "70",
+            "175",
+            "--demo",
+            "--json",
+            "--export",
+            export.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = String::from_utf8(out.stdout).unwrap();
+    assert!(report.contains("•••"), "{report}");
+    let worksheet = std::fs::read_to_string(export).unwrap();
+    assert!(worksheet.contains("answers hidden") || worksheet.contains("•••"), "{worksheet}");
+    assert!(!worksheet.contains("22.857142"), "real answer leaked: {worksheet}");
+
+    // The ordinary screen/text path must hide the same value in both
+    // stdout and its worksheet, not only the JSON path above.
+    let text_dir = temp_dir("demo-text-export");
+    let text_export = text_dir.join("worksheet.txt");
+    let out = run_cli(
+        &text_dir,
+        &[
+            "bmi",
+            "70",
+            "175",
+            "--demo",
+            "--export",
+            text_export.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let screen = String::from_utf8(out.stdout).unwrap();
+    assert!(screen.contains("Demonstration mode"), "{screen}");
+    assert!(!screen.contains("22.857142"), "real answer leaked: {screen}");
+    let text_worksheet = std::fs::read_to_string(text_export).unwrap();
+    assert!(!text_worksheet.contains("22.857142"), "real answer leaked: {text_worksheet}");
+}
+
+#[test]
 fn clean_dry_run_lists_and_removes_nothing() {
     let dir = temp_dir("clean-dry");
     std::fs::write(dir.join("settings.txt"), "x").unwrap();

@@ -13,8 +13,10 @@ use calcdex::meta::{
 };
 use calcdex::rigour::{
     annotate_display, check_for_updates, constant_value_str, format_copy, has_units,
-    headline_display, set_custom_constants, spec_verdict_lines, validate_constant_name, AngleMode,
-    CopyFormat, DisplayFormat, DisplayMode, RoundingMode, CONSTANTS, HELP_TEXT,
+    headline_display, set_custom_constants, spec_check_measurements,
+    spec_measurements_for_calc, validate_constant_name, AngleMode, CopyFormat,
+    DisplayFormat, DisplayMode, RoundingMode, SpecMeasurement, SpecTarget, SpecVerdict, CONSTANTS,
+    HELP_TEXT,
 };
 use calcdex::settings::{load_settings, save_settings as save_settings_file, Settings};
 use calcdex::students::{
@@ -37,6 +39,37 @@ use calcdex::{
     LogEntry, LogFilter, DATE_HINT,
 };
 use std::collections::BTreeSet;
+
+/// One command-line spec request. The two-number form remains supported
+/// for older scripts; the selected form carries a result label and unit so
+/// a multi-result calculation never applies one limit to unrelated values.
+#[derive(Clone, Debug)]
+struct CliSpec {
+    label: Option<String>,
+    unit: Option<String>,
+    min: f64,
+    max: f64,
+}
+
+impl CliSpec {
+    fn legacy(min: f64, max: f64) -> CliSpec {
+        CliSpec {
+            label: None,
+            unit: None,
+            min,
+            max,
+        }
+    }
+
+    fn target(&self) -> Option<SpecTarget> {
+        Some(SpecTarget {
+            label: self.label.clone()?,
+            unit: self.unit.clone().unwrap_or_default(),
+            min: self.min,
+            max: self.max,
+        })
+    }
+}
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -194,6 +227,194 @@ fn parse_log_export_flags(rest: &[String]) -> Result<LogFilter, String> {
     Ok(filter)
 }
 
+fn unescape_record_value(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn read_calculation_record(path: &std::path::Path) -> Result<(String, Vec<String>), String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("Could not read calculation record {}: {error}", path.display()))?;
+    let mut id: Option<String> = None;
+    let mut inputs = Vec::new();
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("record_calculator_id=") {
+            id = Some(value.trim().to_string());
+        } else if let Some(value) = line.strip_prefix("record_input=") {
+            inputs.push(unescape_record_value(value));
+        }
+    }
+    let Some(id) = id else {
+        return Err(format!(
+            "{} is not a CalcDex calculation record (record_calculator_id is missing).",
+            path.display()
+        ));
+    };
+    if inputs.is_empty() {
+        return Err(format!(
+            "{} is not a complete CalcDex calculation record (record_input is missing).",
+            path.display()
+        ));
+    }
+    Ok((id, inputs))
+}
+
+fn run_calculation_record(calc: &Calc, inputs: &[String]) -> Result<(Vec<f64>, String), String> {
+    if calc.text_run.is_some() {
+        let text = inputs.join(" ");
+        let out = run_text_calc(calc.id, &text, true)?;
+        return Ok((Vec::new(), out));
+    }
+    let nums = expand_args(calc, inputs)?;
+    let out = run_calc(calc.id, &nums)?;
+    Ok((nums, out))
+}
+
+fn cli_reopen(
+    path: &str,
+    calcs: &[Calc],
+    display: &DisplayFormat,
+    copy_format: Option<CopyFormat>,
+    spec: &Option<CliSpec>,
+    steps_deeper: bool,
+    check_ans: &Option<String>,
+    export_path: &Option<String>,
+    demo: bool,
+    reveal: bool,
+    json: bool,
+    stateless: bool,
+) -> i32 {
+    let (id, inputs) = match read_calculation_record(std::path::Path::new(path)) {
+        Ok(record) => record,
+        Err(error) => return discovery_error(json, &error),
+    };
+    let Some(calc) = calcs.iter().find(|calc| calc.id == id) else {
+        return discovery_error(json, &format!("The calculation record names unknown calculator '{id}'."));
+    };
+    if calc.text_run.is_some() {
+        return cli_run_text(
+            calc.id,
+            &inputs.join(" "),
+            true,
+            display,
+            copy_format,
+            spec,
+            check_ans,
+            export_path,
+            demo,
+            reveal,
+            json,
+            stateless,
+        );
+    }
+    let (nums, out) = match run_calculation_record(calc, &inputs) {
+        Ok(result) => result,
+        Err(error) => return cli_failure(json, 1, &error),
+    };
+    let rc = cli_after_run(
+        calc,
+        &nums,
+        &out,
+        display,
+        copy_format,
+        spec,
+        steps_deeper,
+        check_ans,
+        export_path,
+        &inputs,
+        demo,
+        reveal,
+        json,
+    );
+    if !stateless {
+        let _ = append_history(make_entry(calc, &nums, &out));
+        cli_note_run(calc, &nums);
+    }
+    rc
+}
+
+fn cli_compare_records(
+    first: &str,
+    second: &str,
+    calcs: &[Calc],
+    demo: bool,
+    reveal: bool,
+    json: bool,
+) -> i32 {
+    let paths = [first, second];
+    let mut cases = Vec::new();
+    for path in paths {
+        let (id, inputs) = match read_calculation_record(std::path::Path::new(path)) {
+            Ok(record) => record,
+            Err(error) => return discovery_error(json, &error),
+        };
+        let Some(calc) = calcs.iter().find(|calc| calc.id == id) else {
+            return discovery_error(json, &format!("The calculation record names unknown calculator '{id}'."));
+        };
+        let (nums, output) = match run_calculation_record(calc, &inputs) {
+            Ok(result) => result,
+            Err(error) => return cli_failure(json, 1, &error),
+        };
+        let shown = if demo && !reveal {
+            if nums.is_empty() {
+                mask_result_text(&output, &[])
+            } else {
+                mask_result_text(&output, &nums)
+            }
+        } else {
+            output
+        };
+        cases.push((calc.id, inputs, nums, shown));
+    }
+    if json {
+        let rows = cases
+            .iter()
+            .map(|(id, inputs, nums, output)| {
+                let inputs_json = if nums.is_empty() {
+                    format!("\"input\":{}", quoted_json(&inputs.join(" ")))
+                } else {
+                    format!(
+                        "\"inputs\":[{}]",
+                        nums.iter().map(|value| json_number(*value)).collect::<Vec<_>>().join(",")
+                    )
+                };
+                format!(
+                    "{{\"calculator\":{},{} ,\"result\":{}}}",
+                    quoted_json(id),
+                    inputs_json,
+                    quoted_json(output)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        println!("{{\"ok\":true,\"compare\":[{rows}]}}");
+    } else {
+        println!("CalcDex comparison — both cases were recomputed from their saved inputs:\n");
+        for (number, (id, inputs, _nums, output)) in cases.iter().enumerate() {
+            println!("Case {} — {}", number + 1, id);
+            println!("  Inputs: {}", inputs.join(", "));
+            println!("  Result: {}\n", output);
+        }
+    }
+    0
+}
+
 fn cli(args: &[String]) -> i32 {
     let calcs = all_calcs();
     // Global display/copy/spec flags (items #1/#2/#3/#4/#9/#10 +
@@ -202,7 +423,7 @@ fn cli(args: &[String]) -> i32 {
     // are never altered.
     let mut display = DisplayFormat::default();
     let mut copy_format: Option<CopyFormat> = None;
-    let mut spec: Option<(f64, f64)> = None;
+    let mut spec: Option<CliSpec> = None;
     let mut force = false;
     // v0.5.0 students batch: --steps (#12), --check (#13),
     // --practice/--seed/--answer (#15), --plot (#17), --export (#18).
@@ -295,17 +516,36 @@ fn cli(args: &[String]) -> i32 {
                     return 2;
                 }
             },
-            "--spec" => {
-                let mn = args.get(i + 1).and_then(|v| v.parse::<f64>().ok());
-                let mx = args.get(i + 2).and_then(|v| v.parse::<f64>().ok());
-                match (mn, mx) {
-                    (Some(mn), Some(mx)) if mn <= mx => {
-                        spec = Some((mn, mx));
-                        take = 3;
-                    }
-                    _ => {
-                        eprintln!("--spec needs two numbers, min then max (min <= max), e.g. --spec 10 20.");
-                        return 2;
+            "--spec" | "--spec-result" => {
+                // Legacy: --spec MIN MAX. Selected/unit-aware form:
+                // --spec RESULT UNIT MIN MAX (or the explicit alias
+                // --spec-result RESULT UNIT MIN MAX).
+                let legacy_min = args.get(i + 1).and_then(|v| v.parse::<f64>().ok());
+                let legacy_max = args.get(i + 2).and_then(|v| v.parse::<f64>().ok());
+                if flag == "--spec" && matches!((legacy_min, legacy_max), (Some(a), Some(b)) if a <= b) {
+                    spec = Some(CliSpec::legacy(legacy_min.unwrap(), legacy_max.unwrap()));
+                    take = 3;
+                } else {
+                    let label = args.get(i + 1).cloned();
+                    let unit = args.get(i + 2).cloned();
+                    let min = args.get(i + 3).and_then(|v| v.parse::<f64>().ok());
+                    let max = args.get(i + 4).and_then(|v| v.parse::<f64>().ok());
+                    match (label, unit, min, max) {
+                        (Some(label), Some(unit), Some(min), Some(max))
+                            if !label.trim().is_empty() && !unit.trim().is_empty() && min <= max =>
+                        {
+                            spec = Some(CliSpec {
+                                label: Some(label),
+                                unit: Some(unit),
+                                min,
+                                max,
+                            });
+                            take = 5;
+                        }
+                        _ => {
+                            eprintln!("--spec needs MIN MAX, or RESULT UNIT MIN MAX (min <= max), e.g. --spec 10 20 or --spec \"Max bending stress\" MPa 0 8.");
+                            return 2;
+                        }
                     }
                 }
             }
@@ -459,6 +699,10 @@ fn cli(args: &[String]) -> i32 {
                 | "--help-guide"
                 | "help"
                 | "-h"
+                | "reopen"
+                | "--reopen"
+                | "compare"
+                | "--compare"
                 | "expr"
         ) || calcs.iter().any(|calc| calc.id == command);
         if !is_read_only || export_path.is_some() || save_example.is_some() {
@@ -481,6 +725,31 @@ fn cli(args: &[String]) -> i32 {
             println!("CalcDex {}", env!("CARGO_PKG_VERSION"));
         }
         return 0;
+    }
+    if args[0] == "--reopen" || args[0] == "reopen" {
+        let Some(path) = args.get(1) else {
+            return discovery_error(json, "Usage: CalcDex --reopen <exported-calculation.txt> — use a file made by --export.");
+        };
+        return cli_reopen(
+            path,
+            &calcs,
+            &display,
+            copy_format,
+            &spec,
+            steps_deeper,
+            &check_ans,
+            &export_path,
+            demo,
+            reveal,
+            json,
+            stateless,
+        );
+    }
+    if args[0] == "--compare" || args[0] == "compare" {
+        let (Some(first), Some(second)) = (args.get(1), args.get(2)) else {
+            return discovery_error(json, "Usage: CalcDex --compare <calculation-a.txt> <calculation-b.txt> — both files come from --export.");
+        };
+        return cli_compare_records(first, second, &calcs, demo, reveal, json);
     }
     if args[0] == "rpn" {
         return cli_rpn(&args[1..], json);
@@ -1280,7 +1549,7 @@ set open <file>              list a set file's problems (never answers)
 --formula-sheet <Category|All> <file>  write a printable formula sheet (formula + symbol meanings per calculator)
 --save-example \"<title>\" [--note \"<note>\"]  with a run: save it as a named class example in the examples library
 --examples                   list the saved class examples
---open-example \"<title>\"     print a saved example's problem + worked solution\n--favourite <id>             add a calculator to the favourites in the settings file\n--unfavourite <id>           remove it again\n--batch <id> <in.csv> <out.csv>  run one calculator over a CSV file (header row names the fields; see README). An existing output file needs --force (backed up to .bak first)\n--force                      allow --batch to overwrite its output file (with backup)\n--sig-figs <n>               also show the headline rounded to n significant figures (display only; may appear anywhere)\n--decimals <n>               also show the headline to n decimal places (display only)\n--format <mode[:n]>         the unified display format: off, sig-figs:3, decimals:2, engineering, auto (auto = precision inferred from your inputs), exact (fractions labelled exact, pi geometry also shows its exact form like 25*pi, rational expressions worked out exactly)\n--steps <standard|deeper>  deeper steps: the formula, the formula with your values in it, the working, and the result, in labelled stages\n--rounding <mode>            half-up, bankers or truncate — applies to the display formats above\n--as <format>                print a run's result as plain, latex, scientific or csv\n--spec <min> <max>           after a run, print PASS/FAIL for each result line against these limits (limits included)\n<calculator-id> <numbers...> run one calculator; numbers in the order of its labelled inputs\n<calculator-id> --example    run the calculator's built-in teaching example\n<calculator-id> --vary <field> <start> <end> <step> <other numbers...>\n                             sweep one input (field numbered from 0, as in --describe);\n                             the other numbers are the remaining inputs in order\nexpr \"<expression>\"          evaluate a free expression, e.g. CalcDex expr \"sqrt(2)/2\" (--degrees/--radians choose the trig mode; degrees is the default)\nrpn \"<tokens>\" [--stack] [--state <name>]\n                             run HP-42S-style RPN tokens, e.g. CalcDex rpn \"2 3 + 4 *\" prints 20.0000; --stack shows T/Z/Y/X; --state keeps the stack and variables between runs (saved in the data folder)\n<calculator-id> <numbers> --check <answer>\n                             check your own answer against the run (a number, or a fraction like 3/4 for the fraction calculators)\n<calculator-id> <numbers> --export <path>\n                             save the worked solution (name, formula, inputs, steps, result) as a plain-text file\n<calculator-id> --practice --seed <n> [--answer <x>]\n                             print a practice problem made from the seed; with --answer, check your answer and show the worked solution\nexpr \"<expression in x>\" --plot <from> <to>\n                             print the plot as CSV x,y sample points (the command-line form of the plot; a blank y means the function is not defined there)\n\nDates: a date is entered as ONE argument in MM/DD/YYYY form \u{2014} for example\n  CalcDex age 04/23/1988 10/25/2026\nThe older three-number form still works: CalcDex age 1988 4 23 2026 10 25\n\nNumbers may use scientific notation (e.g. 6.022e23, 1.5e-3), and many fields accept typed quantities in quotes (e.g. CalcDex bmi \"154 lb\" \"5 ft 9 in\") — they are converted into the field's unit. Results show the formula, substituted values, and full precision.\n\nExpressions may use the CODATA constants by name (CalcDex expr \"h*c/500e-9\"), your own --define constants, and measurements with uncertainties (CalcDex expr \"10 \u{b1} 0.2 + 5 \u{b1} 0.1\" — also written 10 +/- 0.2): the uncertainty is carried through every operation and the propagation steps are shown. List calculators accept values separated by commas, spaces, tabs, semicolons or new lines — a pasted column in quotes works as one argument.\n\nExample: CalcDex compound-interest 1000 5 10");
+--open-example \"<title>\"     print a saved example's problem + worked solution\n--favourite <id>             add a calculator to the favourites in the settings file\n--unfavourite <id>           remove it again\n--batch <id> <in.csv> <out.csv>  run one calculator over a CSV file (header row names the fields; see README). An existing output file needs --force (backed up to .bak first)\n--force                      allow --batch to overwrite its output file (with backup)\n--sig-figs <n>               also show the headline rounded to n significant figures (display only; may appear anywhere)\n--decimals <n>               also show the headline to n decimal places (display only)\n--format <mode[:n]>         the unified display format: off, sig-figs:3, decimals:2, engineering, auto (auto = precision inferred from your inputs), exact (fractions labelled exact, pi geometry also shows its exact form like 25*pi, rational expressions worked out exactly)\n--steps <standard|deeper>  deeper steps: the formula, the formula with your values in it, the working, and the result, in labelled stages\n--rounding <mode>            half-up, bankers or truncate — applies to the display formats above\n--as <format>                print a run's result as plain, latex, scientific or csv\n--spec <min> <max>           after a run, check legacy all-result lines (limits included)\n--spec <result> <unit> <min> <max>  check one selected result with its unrounded value; JSON includes the same verdict\n<calculator-id> <numbers...> run one calculator; numbers in the order of its labelled inputs\n<calculator-id> --example    run the calculator's built-in teaching example\n<calculator-id> --vary <field> <start> <end> <step> <other numbers...>\n                             sweep one input (field numbered from 0, as in --describe);\n                             the other numbers are the remaining inputs in order\nexpr \"<expression>\"          evaluate a free expression, e.g. CalcDex expr \"sqrt(2)/2\" (--degrees/--radians choose the trig mode; degrees is the default)\nrpn \"<tokens>\" [--stack] [--state <name>]\n                             run HP-42S-style RPN tokens, e.g. CalcDex rpn \"2 3 + 4 *\" prints 20.0000; --stack shows T/Z/Y/X; --state keeps the stack and variables between runs (saved in the data folder)\n<calculator-id> <numbers> --check <answer>\n                             check your own answer against the run (a number, or a fraction like 3/4 for the fraction calculators)\n<calculator-id> <numbers> --export <path>\n                             save a shareable calculation record: formula version, assumptions, labelled inputs/units, steps and results\n--reopen <record.txt>       recompute a saved calculation record without retyping its inputs\n--compare <a.txt> <b.txt>   recompute two exported records and show their results side by side\n<calculator-id> --practice --seed <n> [--answer <x>]\n                             print a practice problem made from the seed; with --answer, check your answer and show the worked solution\nexpr \"<expression in x>\" --plot <from> <to>\n                             print the plot as CSV x,y sample points (the command-line form of the plot; a blank y means the function is not defined there)\n\nDates: a date is entered as ONE argument in MM/DD/YYYY form \u{2014} for example\n  CalcDex age 04/23/1988 10/25/2026\nThe older three-number form still works: CalcDex age 1988 4 23 2026 10 25\n\nNumbers may use scientific notation (e.g. 6.022e23, 1.5e-3), and many fields accept typed quantities in quotes (e.g. CalcDex bmi \"154 lb\" \"5 ft 9 in\") — they are converted into the field's unit. Results show the formula, substituted values, and full precision.\n\nExpressions may use the CODATA constants by name (CalcDex expr \"h*c/500e-9\"), your own --define constants, and measurements with uncertainties (CalcDex expr \"10 \u{b1} 0.2 + 5 \u{b1} 0.1\" — also written 10 +/- 0.2): the uncertainty is carried through every operation and the propagation steps are shown. List calculators accept values separated by commas, spaces, tabs, semicolons or new lines — a pasted column in quotes works as one argument.\n\nExample: CalcDex compound-interest 1000 5 10");
         return 0;
     }
     // expr "<expression>" (item #5): free-expression shortcut alias.
@@ -1320,7 +1589,7 @@ set open <file>              list a set file's problems (never answers)
             degrees,
             &display,
             copy_format,
-            spec,
+            &spec,
             &check_ans,
             &export_path,
             demo,
@@ -1372,7 +1641,7 @@ set open <file>              list a set file's problems (never answers)
             degrees,
             &display,
             copy_format,
-            spec,
+            &spec,
             &check_ans,
             &export_path,
             demo,
@@ -1470,7 +1739,7 @@ set open <file>              list a set file's problems (never answers)
                     &out,
                     &display,
                     copy_format,
-                    spec,
+                    &spec,
                     steps_deeper,
                     &check_ans,
                     &export_path,
@@ -1611,7 +1880,7 @@ set open <file>              list a set file's problems (never answers)
                 &out,
                 &display,
                 copy_format,
-                spec,
+                &spec,
                 steps_deeper,
                 &check_ans,
                 &export_path,
@@ -2270,6 +2539,97 @@ fn cli_note_run(calc: &Calc, nums: &[f64]) {
     let _ = save_settings_file(&settings);
 }
 
+fn spec_verdicts_for(
+    calc: &Calc,
+    nums: &[f64],
+    output: &str,
+    spec: &CliSpec,
+) -> Result<Vec<SpecVerdict>, String> {
+    if let Some(target) = spec.target() {
+        spec_check_measurements(
+            &spec_measurements_for_calc(calc, nums, output),
+            &target.label,
+            &target.unit,
+            target.min,
+            target.max,
+        )
+    } else {
+        Ok(calcdex::rigour::spec_check(output, spec.min, spec.max))
+    }
+}
+
+fn spec_lines_for(
+    calc: &Calc,
+    nums: &[f64],
+    output: &str,
+    spec: &CliSpec,
+) -> Result<Vec<String>, String> {
+    spec_verdicts_for(calc, nums, output, spec).map(|verdicts| {
+        verdicts
+            .iter()
+            .map(|verdict| {
+                let label = if verdict.unit.is_empty() {
+                    verdict.label.clone()
+                } else {
+                    format!("{} ({})", verdict.label, verdict.unit)
+                };
+                format!(
+                    "{}: {} — {}",
+                    if verdict.pass { "PASS" } else { "FAIL" },
+                    label,
+                    verdict.note
+                )
+            })
+            .collect()
+    })
+}
+
+fn spec_json_field(
+    calc: &Calc,
+    nums: &[f64],
+    output: &str,
+    spec: &CliSpec,
+) -> String {
+    match spec_verdicts_for(calc, nums, output, spec) {
+        Ok(verdicts) => {
+            let rows = verdicts
+                .iter()
+                .map(|verdict| {
+                    format!(
+                        "{{\"label\":{},\"value\":{},\"unit\":{},\"pass\":{},\"note\":{}}}",
+                        quoted_json(&verdict.label),
+                        json_number(verdict.value),
+                        quoted_json(&verdict.unit),
+                        verdict.pass,
+                        quoted_json(&verdict.note)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let (label, unit) = (
+                spec.label.as_deref().unwrap_or("all results"),
+                spec.unit.as_deref().unwrap_or(""),
+            );
+            format!(
+                ",\"spec\":{{\"ok\":true,\"label\":{},\"unit\":{},\"min\":{},\"max\":{},\"verdicts\":[{}]}}",
+                quoted_json(label),
+                quoted_json(unit),
+                json_number(spec.min),
+                json_number(spec.max),
+                rows
+            )
+        }
+        Err(error) => format!(
+            ",\"spec\":{{\"ok\":false,\"label\":{},\"unit\":{},\"min\":{},\"max\":{},\"error\":{}}}",
+            quoted_json(spec.label.as_deref().unwrap_or("all results")),
+            quoted_json(spec.unit.as_deref().unwrap_or("")),
+            json_number(spec.min),
+            json_number(spec.max),
+            quoted_json(&error)
+        ),
+    }
+}
+
 /// Shared post-run presentation for a numeric run: deeper-steps
 /// staging (#12), the display format / copy format / spec lines,
 /// the Exact-mode line (#14), the check verdict (#13) and the
@@ -2285,7 +2645,7 @@ fn cli_after_run(
     out: &str,
     display: &DisplayFormat,
     copy_format: Option<CopyFormat>,
-    spec: Option<(f64, f64)>,
+    spec: &Option<CliSpec>,
     steps_deeper: bool,
     check_ans: &Option<String>,
     export_path: &Option<String>,
@@ -2306,15 +2666,39 @@ fn cli_after_run(
             out.to_string()
         };
         let inputs: Vec<String> = nums.iter().copied().map(json_number).collect();
+        let spec_field = if demo && !reveal {
+            String::new()
+        } else {
+            spec.as_ref()
+                .map(|request| spec_json_field(calc, nums, out, request))
+                .unwrap_or_default()
+        };
         println!(
-            "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"inputs\":[{}],\"result\":\"{}\"}}",
+            "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"inputs\":[{}],\"result\":\"{}\"{}}}",
             json_escape(calc.id),
             json_escape(calc.name),
             inputs.join(","),
-            json_escape(&shown)
+            json_escape(&shown),
+            spec_field
         );
         if let Some(path) = export_path {
-            let text = solution_text(calc, nums, out, steps_deeper);
+            // Demo mode must apply to the side-effect file too. The
+            // previous JSON branch masked stdout but accidentally wrote
+            // the real worked solution.
+            let export_result = if demo && !reveal {
+                if steps_deeper {
+                    mask_result_text(&deeper_steps(calc, nums, out), nums)
+                } else {
+                    mask_result_text(out, nums)
+                }
+            } else {
+                out.to_string()
+            };
+            let text = if demo && !reveal {
+                solution_text(calc, nums, &export_result, false)
+            } else {
+                solution_text(calc, nums, out, steps_deeper)
+            };
             return match std::fs::write(path, text) {
                 Ok(()) => 0,
                 Err(e) => {
@@ -2349,13 +2733,18 @@ fn cli_after_run(
     }
     if steps_deeper {
         println!("{}", deeper_steps(calc, nums, out));
-        if let Some((mn, mx)) = spec {
-            for line in spec_verdict_lines(out, mn, mx) {
-                println!("{line}");
+        if let Some(request) = spec.as_ref() {
+            match spec_lines_for(calc, nums, out, request) {
+                Ok(lines) => {
+                    for line in lines {
+                        println!("{line}");
+                    }
+                }
+                Err(error) => eprintln!("Spec check: {error}"),
             }
         }
     } else {
-        cli_print(out, display, copy_format, spec, auto_inputs);
+        cli_print(calc, nums, out, display, copy_format, spec, auto_inputs);
     }
     if display.mode == DisplayMode::Exact && copy_format.is_none() {
         println!("{}", exact_line(calc, nums));
@@ -2388,10 +2777,12 @@ fn cli_after_run(
 /// verdicts follow (#10). The log always stores the plain,
 /// full-precision text.
 fn cli_print(
+    calc: &Calc,
+    nums: &[f64],
     out: &str,
     display: &DisplayFormat,
     copy_format: Option<CopyFormat>,
-    spec: Option<(f64, f64)>,
+    spec: &Option<CliSpec>,
     auto_inputs: &[String],
 ) {
     match copy_format {
@@ -2404,9 +2795,14 @@ fn cli_print(
             }
         }
     }
-    if let Some((mn, mx)) = spec {
-        for line in spec_verdict_lines(out, mn, mx) {
-            println!("{line}");
+    if let Some(request) = spec.as_ref() {
+        match spec_lines_for(calc, nums, out, request) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+            Err(error) => eprintln!("Spec check: {error}"),
         }
     }
 }
@@ -2420,7 +2816,7 @@ fn cli_run_text(
     degrees: bool,
     display: &DisplayFormat,
     copy_format: Option<CopyFormat>,
-    spec: Option<(f64, f64)>,
+    spec: &Option<CliSpec>,
     check_ans: &Option<String>,
     export_path: &Option<String>,
     demo: bool,
@@ -2474,15 +2870,20 @@ fn cli_run_text(
                 // --json: one object on stdout; the human
                 // decorations (exact line, check verdict) are
                 // skipped, the export + log still happen below.
+                let spec_field = spec
+                    .as_ref()
+                    .map(|request| spec_json_field(&calc, &[], &out, request))
+                    .unwrap_or_default();
                 println!(
-                    "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"input\":\"{}\",\"result\":\"{}\"}}",
+                    "{{\"ok\":true,\"calculator\":\"{}\",\"name\":\"{}\",\"input\":\"{}\",\"result\":\"{}\"{}}}",
                     json_escape(calc.id),
                     json_escape(calc.name),
                     json_escape(text),
-                    json_escape(&out)
+                    json_escape(&out),
+                    spec_field
                 );
             } else {
-                cli_print(&out, display, copy_format, spec, &[]);
+                cli_print(&calc, &[], &out, display, copy_format, spec, &[]);
                 if display.mode == DisplayMode::Exact && copy_format.is_none() {
                     let mode = if degrees {
                         AngleMode::Degrees
@@ -2856,7 +3257,11 @@ struct App {
     /// result without changing the global setting.
     override_format: Option<DisplayFormat>,
     override_n: usize,
-    /// Spec check state (#10).
+    /// Spec check state (#10). A result label and unit are selected
+    /// before limits are entered; this prevents two unit-bearing
+    /// results on one output line sharing a specification.
+    spec_result: String,
+    spec_unit: String,
     spec_min: String,
     spec_max: String,
     spec_lines: Vec<String>,
@@ -3000,6 +3405,8 @@ impl App {
             expr_degrees: true,
             override_format: None,
             override_n: 3,
+            spec_result: String::new(),
+            spec_unit: String::new(),
             spec_min: String::new(),
             spec_max: String::new(),
             spec_lines: Vec::new(),
@@ -3081,6 +3488,8 @@ impl App {
         self.vary_step.clear();
         // One merged text field per date group.
         self.date_texts = vec![String::new(); self.calcs[idx].date_groups.len()];
+        self.spec_result.clear();
+        self.spec_unit.clear();
         self.spec_lines.clear();
         self.copy_msg.clear();
         self.last_args.clear();
@@ -3598,6 +4007,9 @@ struct LogView {
     pinned_only: bool,
     export_path: String,
     export_msg: String,
+    /// Restore/clear status is kept beside the log controls so a
+    /// refused restore is visible in both the docked and narrow views.
+    status_msg: String,
 }
 
 impl LogView {
@@ -3751,6 +4163,17 @@ fn history_ui(
     });
     if !view.export_msg.is_empty() {
         ui.label(egui::RichText::new(&view.export_msg).color(TEXT).size(12.0));
+    }
+    if !view.status_msg.is_empty() {
+        ui.label(
+            egui::RichText::new(&view.status_msg)
+                .color(if view.status_msg.starts_with("Restore refused") {
+                    RED
+                } else {
+                    TEXT
+                })
+                .size(12.0),
+        );
     }
     // The lab-notebook editor row (#39), shown while an entry is
     // being annotated. Saving backs the log up first (the caller
@@ -3971,7 +4394,12 @@ fn tip_sel_value(
 
 /// A calculator chip in the centre strip (custom fill/stroke), with
 /// a mandatory tooltip.
-fn tip_chip(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
+fn tip_chip(
+    ui: &mut egui::Ui,
+    name: &str,
+    selected: bool,
+    details: &str,
+) -> egui::Response {
     let btn = egui::Button::new(
         egui::RichText::new(name)
             .color(if selected { GREEN } else { TEXT })
@@ -3986,7 +4414,8 @@ fn tip_chip(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
             egui::Color32::from_rgb(0x26, 0x26, 0x26)
         },
     ));
-    ui.add(btn).on_hover_text(format!("Open {name}"))
+    ui.add(btn)
+        .on_hover_text(format!("Open {name}\n{details}"))
 }
 
 impl eframe::App for App {
@@ -4104,10 +4533,19 @@ impl eframe::App for App {
                 "Input CSV filled from the dropped file — pick the calculator, check the output path, then RUN BATCH."
                     .to_string();
         }
-        // Enter = Calculate (single-line fields; the list box keeps
-        // Enter for separating values, and the expression field
-        // keeps it for typing).
-        let enter_calc = ctx.input(|i| i.key_pressed(egui::Key::Enter))
+        // Enter in the existing Ctrl+K search opens the top ranked
+        // match. Only an empty search falls through to Calculate for
+        // the selected calculator, so a search never silently runs a
+        // different calculator.
+        let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        if enter_pressed && !self.search.trim().is_empty() {
+            if let Some(idx) = search_ranked(&self.calcs, &self.search).first().copied() {
+                self.select(idx);
+                self.focus_search = false;
+            }
+        }
+        let enter_calc = enter_pressed
+            && self.search.trim().is_empty()
             && self
                 .selected
                 .map(|idx| !self.calcs[idx].list && self.calcs[idx].text_run.is_none())
@@ -4426,6 +4864,24 @@ impl eframe::App for App {
         // keeps a workable share of the zoomed (logically smaller)
         // window and all three panes stay on screen together.
         let proj = self.settings.projection;
+        let search_preview = search_ranked(&self.calcs, &self.search)
+            .first()
+            .map(|idx| {
+                let calc = &self.calcs[*idx];
+                let inputs = if calc.text_run.is_some() {
+                    "expression text".to_string()
+                } else if calc.inputs.is_empty() {
+                    "none".to_string()
+                } else {
+                    calc.inputs.join(", ")
+                };
+                let sample = if calc.text_run.is_some() {
+                    calc.example_text.to_string()
+                } else {
+                    display_tokens(calc, calc.example).join(", ")
+                };
+                (calc.name, calc.desc, inputs, sample)
+            });
         egui::SidePanel::left("modes")
             .resizable(true)
             .default_width(if proj { 150.0 } else { 178.0 })
@@ -4461,6 +4917,29 @@ impl eframe::App for App {
                         self.search.clear();
                     }
                 });
+                if !self.search.trim().is_empty() {
+                    if let Some((name, desc, inputs, sample)) = &search_preview {
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("TOP MATCH — press Enter to open")
+                                .color(GREEN)
+                                .strong()
+                                .size(11.5),
+                        );
+                        ui.label(egui::RichText::new(*name).color(TEXT).strong());
+                        ui.label(egui::RichText::new(*desc).color(TEXT).size(11.0));
+                        ui.label(
+                            egui::RichText::new(format!("Inputs: {inputs}"))
+                                .color(TEXT)
+                                .size(11.0),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("Sample: {sample}"))
+                                .color(TEXT)
+                                .size(11.0),
+                        );
+                    }
+                }
                 ui.add_space(8.0);
                 ui.add_space(8.0);
                 let fav_n = self.settings.favourites.len();
@@ -4656,15 +5135,38 @@ impl eframe::App for App {
         if hist_clear {
             // CLEAR LOG backs the entries up first (undo below).
             let had_entries = !self.log_entries.is_empty();
-            let _ = clear_history_with_backup();
-            self.log_entries.clear();
-            if had_entries {
-                self.backup_exists = true;
+            match clear_history_with_backup() {
+                Ok(()) => {
+                    self.log_entries.clear();
+                    self.log_view.status_msg =
+                        "Calculation log cleared; the previous entries were backed up first."
+                            .to_string();
+                    if had_entries {
+                        self.backup_exists = true;
+                    }
+                }
+                Err(error) => {
+                    self.log_view.status_msg = format!("Could not clear the log: {error}");
+                }
             }
         }
         if hist_restore_cleared {
-            if let Ok(entries) = restore_history_backup() {
-                self.log_entries = entries;
+            match restore_history_backup() {
+                Ok(entries) => {
+                    let count = entries.len();
+                    self.log_entries = entries;
+                    self.log_view.status_msg = format!(
+                        "Restored {count} log entr{} from the cleared-log backup.",
+                        if count == 1 { "y" } else { "ies" }
+                    );
+                }
+                Err(error) => {
+                    // Restore validates the backup before writing. Do
+                    // not replace the in-memory log when it refuses.
+                    self.log_view.status_msg = format!(
+                        "Restore refused: {error}. The current calculation log was kept."
+                    );
+                }
             }
             self.backup_exists = history_backup_exists();
         }
@@ -4813,7 +5315,23 @@ impl App {
                         }
                         any = true;
                         let selected = self.selected == Some(i);
-                        let resp = tip_chip(ui, c.name, selected);
+                        let inputs = if c.text_run.is_some() {
+                            "expression text".to_string()
+                        } else if c.inputs.is_empty() {
+                            "none".to_string()
+                        } else {
+                            c.inputs.join(", ")
+                        };
+                        let sample = if c.text_run.is_some() {
+                            c.example_text.to_string()
+                        } else {
+                            display_tokens(c, c.example).join(", ")
+                        };
+                        let details = format!(
+                            "{}\nInputs: {}\nSample: {}",
+                            c.desc, inputs, sample
+                        );
+                        let resp = tip_chip(ui, c.name, selected, &details);
                         if resp.clicked() {
                             to_select = Some(i);
                         }
@@ -6221,8 +6739,41 @@ impl App {
                 );
             }
         });
-        // SPEC CHECK (#10): compare this result against user limits.
+        // SPEC CHECK (#10): select one labelled result and its unit,
+        // then compare the unrounded value against its own limits.
         ui.add_space(4.0);
+        let selected_measurements: Vec<SpecMeasurement> = self
+            .selected
+            .map(|idx| spec_measurements_for_calc(&self.calcs[idx], &self.last_args, &self.output))
+            .unwrap_or_default();
+        if !selected_measurements.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("RESULT:")
+                        .color(self.hint_col())
+                        .size(11.5),
+                );
+                for measurement in &selected_measurements {
+                    let caption = if measurement.unit.is_empty() {
+                        measurement.label.clone()
+                    } else {
+                        format!("{} ({})", measurement.label, measurement.unit)
+                    };
+                    if tip_sel(
+                        ui,
+                        self.spec_result == measurement.label
+                            && self.spec_unit == measurement.unit,
+                        egui::RichText::new(caption),
+                        "Choose exactly this result and unit for the specification check",
+                    )
+                    .clicked()
+                    {
+                        self.spec_result = measurement.label.clone();
+                        self.spec_unit = measurement.unit.clone();
+                    }
+                }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new("SPEC CHECK:")
@@ -6230,40 +6781,71 @@ impl App {
                     .size(11.5),
             );
             ui.add(
+                egui::TextEdit::singleline(&mut self.spec_result)
+                    .hint_text("result label")
+                    .desired_width(150.0),
+            )
+            .on_hover_text("The result to check, for example Max bending stress or Midspan deflection");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.spec_unit)
+                    .hint_text("unit")
+                    .desired_width(65.0),
+            )
+            .on_hover_text("The exact unit to check, for example MPa or mm; no unit conversion is guessed");
+            ui.add(
                 egui::TextEdit::singleline(&mut self.spec_min)
                     .hint_text("min")
-                    .desired_width(80.0),
+                    .desired_width(70.0),
             )
             .on_hover_text("The smallest acceptable value (a result exactly on the limit PASSes)");
             ui.add(
                 egui::TextEdit::singleline(&mut self.spec_max)
                     .hint_text("max")
-                    .desired_width(80.0),
+                    .desired_width(70.0),
             )
             .on_hover_text("The largest acceptable value (a result exactly on the limit PASSes)");
             if tip_btn(
                 ui,
                 egui::RichText::new("CHECK SPEC").color(GREEN),
-                "Compare every numeric result line against the min/max limits",
+                "Compare the selected unrounded result against its unit-specific min/max limits",
             )
             .clicked()
             {
                 let mn = self.spec_min.trim().parse::<f64>();
                 let mx = self.spec_max.trim().parse::<f64>();
                 match (mn, mx) {
-                    (Ok(mn), Ok(mx)) if mn <= mx => {
-                        self.spec_lines = spec_verdict_lines(&self.output, mn, mx);
-                        if self.spec_lines.is_empty() {
-                            self.spec_lines = vec![
-                                "No numeric result lines to check — run a calculation first."
-                                    .to_string(),
-                            ];
+                    (Ok(mn), Ok(mx)) if mn <= mx && !self.spec_result.trim().is_empty() => {
+                        match spec_check_measurements(
+                            &selected_measurements,
+                            self.spec_result.trim(),
+                            self.spec_unit.trim(),
+                            mn,
+                            mx,
+                        ) {
+                            Ok(verdicts) => {
+                                self.spec_lines = verdicts
+                                    .iter()
+                                    .map(|verdict| {
+                                        let label = if verdict.unit.is_empty() {
+                                            verdict.label.clone()
+                                        } else {
+                                            format!("{} ({})", verdict.label, verdict.unit)
+                                        };
+                                        format!(
+                                            "{}: {} — {}",
+                                            if verdict.pass { "PASS" } else { "FAIL" },
+                                            label,
+                                            verdict.note
+                                        )
+                                    })
+                                    .collect();
+                            }
+                            Err(error) => self.spec_lines = vec![format!("SPEC CHECK refused: {error}")],
                         }
                     }
                     _ => {
                         self.spec_lines =
-                            vec!["SPEC CHECK needs a min and a max number, with min <= max."
-                                .to_string()];
+                            vec!["SPEC CHECK needs a result, unit, and min/max numbers, with min <= max.".to_string()];
                     }
                 }
             }
