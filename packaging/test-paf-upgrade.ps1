@@ -197,6 +197,12 @@ if (Test-Path -LiteralPath $InstallRoot) {
     throw "InstallRoot already exists; choose a fresh test directory: $InstallRoot"
 }
 New-Item -ItemType Directory -Path $InstallRoot | Out-Null
+$transcriptPath = Join-Path $InstallRoot 'upgrade-test-transcript.txt'
+try {
+    Start-Transcript -Path $transcriptPath -Force | Out-Null
+} catch {
+    Write-Warning "Could not start the upgrade-test transcript: $($_.Exception.Message)"
+}
 
 $completed = $false
 $platformProcess = $null
@@ -278,6 +284,9 @@ try {
 }
 finally {
     Stop-TestPortableAppsPlatform $platformProcess
+    try {
+        Stop-Transcript | Out-Null
+    } catch { }
     if ($Keep -or -not $completed) {
         Write-Host "Keeping upgrade test directory for inspection: $InstallRoot"
     } else {
