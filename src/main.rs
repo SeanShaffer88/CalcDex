@@ -3483,6 +3483,26 @@ fn build_modes(present: &BTreeSet<String>) -> Vec<Mode> {
     modes
 }
 
+/// The exact inputs, answer, angle mode, and constants produced by one
+/// successful desktop Calculate click. Keeping these together prevents
+/// EXPORT SOLUTION from pairing an old answer with fields edited later.
+#[derive(Clone, Debug)]
+enum CalculationSnapshot {
+    Numeric {
+        calculator_id: String,
+        args: Vec<f64>,
+        output: String,
+        custom_constants: Vec<(String, f64)>,
+    },
+    Text {
+        calculator_id: String,
+        text: String,
+        angle_mode: AngleMode,
+        output: String,
+        custom_constants: Vec<(String, f64)>,
+    },
+}
+
 struct App {
     calcs: Vec<Calc>,
     modes: Vec<Mode>,
@@ -3545,6 +3565,9 @@ struct App {
     /// last successful run — deeper steps, check and export all
     /// work on the run that is on screen.
     last_args: Vec<f64>,
+    /// Inputs, answer, angle mode, and constants captured atomically by
+    /// the last successful Calculate click; exports use this snapshot.
+    last_run: Option<CalculationSnapshot>,
     check_text: String,
     check_msg: String,
     check_ok: bool,
@@ -3684,6 +3707,7 @@ impl App {
             backup_exists: history_backup_exists(),
             copy_msg: String::new(),
             last_args: Vec::new(),
+            last_run: None,
             check_text: String::new(),
             check_msg: String::new(),
             check_ok: false,
@@ -3763,6 +3787,7 @@ impl App {
         self.spec_lines.clear();
         self.copy_msg.clear();
         self.last_args.clear();
+        self.last_run = None;
         self.check_msg.clear();
         self.export_msg.clear();
         self.export_path = default_export_path(&self.calcs[idx]);
@@ -3855,11 +3880,15 @@ impl App {
         if self.calcs[idx].text_run.is_some() {
             self.list_input = self.calcs[idx].example_text.to_string();
             self.output.clear();
+            self.last_args.clear();
+            self.last_run = None;
             return;
         }
         let toks = display_tokens(&self.calcs[idx], defaults_for(&self.calcs[idx]));
         self.fill_from_tokens(&toks);
         self.output.clear();
+        self.last_args.clear();
+        self.last_run = None;
         // Re-apply the today prefills, as on select.
         let today = today_str();
         for (gi, g) in self.calcs[idx].date_groups.iter().enumerate() {
@@ -3981,6 +4010,12 @@ impl App {
         // runs join the same log — the log is its paper tape.
         if self.calcs[idx].text_run.is_some() {
             let text = self.list_input.trim().to_string();
+            let angle_mode = if self.expr_degrees {
+                AngleMode::Degrees
+            } else {
+                AngleMode::Radians
+            };
+            let custom_constants = self.settings.constants.clone();
             let calc = &self.calcs[idx];
             match run_text_calc(calc.id, &text, self.expr_degrees) {
                 Ok(out) => {
@@ -4000,14 +4035,23 @@ impl App {
                     } else {
                         self.log_entries.push(entry);
                     }
-                    self.settings.note_run(calc.id, vec![text]);
+                    self.settings.note_run(calc.id, vec![text.clone()]);
                     self.persist_settings();
                     self.spec_lines.clear();
                     self.last_args.clear();
+                    self.last_run = Some(CalculationSnapshot::Text {
+                        calculator_id: calc.id.to_string(),
+                        text,
+                        angle_mode,
+                        output: out.clone(),
+                        custom_constants,
+                    });
                     self.check_msg.clear();
                     self.output = out;
                 }
                 Err(e) => {
+                    self.last_args.clear();
+                    self.last_run = None;
                     self.output = format!("Error: {e}");
                 }
             }
@@ -4016,10 +4060,13 @@ impl App {
         let nums = match self.parse_inputs() {
             Ok(v) => v,
             Err(e) => {
+                self.last_args.clear();
+                self.last_run = None;
                 self.output = e;
                 return;
             }
         };
+        let custom_constants = self.settings.constants.clone();
         let calc = &self.calcs[idx];
         match run_calc(calc.id, &nums) {
             Ok(out) => {
@@ -4039,10 +4086,18 @@ impl App {
                 self.persist_settings();
                 self.spec_lines.clear();
                 self.last_args = nums.clone();
+                self.last_run = Some(CalculationSnapshot::Numeric {
+                    calculator_id: calc.id.to_string(),
+                    args: nums,
+                    output: out.clone(),
+                    custom_constants,
+                });
                 self.check_msg.clear();
                 self.output = out;
             }
             Err(e) => {
+                self.last_args.clear();
+                self.last_run = None;
                 self.output = format!("Error: {e}");
             }
         }
@@ -6154,43 +6209,64 @@ impl App {
                 self.export_msg =
                     "Run the calculator first — there is no result to export yet.".to_string();
             } else {
-                // Demonstration mode (#25): an export made while
-                // the answer is hidden carries the masked working,
-                // never the revealed values.
-                let out_for_export = if self.demo && !self.demo_revealed {
-                    mask_result_text(&self.output.clone(), &self.last_args.clone())
-                } else {
-                    self.output.clone()
+                // Export the last successful Calculate snapshot, not the
+                // live fields. A user may have edited an expression,
+                // angle mode, or constants after calculating; the saved
+                // inputs, context, and answer must remain one matching run.
+                let hidden = self.demo && !self.demo_revealed;
+                let text = match self.last_run.clone() {
+                    Some(CalculationSnapshot::Text {
+                        calculator_id,
+                        text,
+                        angle_mode,
+                        output,
+                        custom_constants,
+                    }) if calculator_id == self.calcs[idx].id => {
+                        let output = if hidden {
+                            mask_result_text(&output, &[])
+                        } else {
+                            output
+                        };
+                        Some(solution_text_for_text_with_context(
+                            self.calcs[idx].name,
+                            &text,
+                            &output,
+                            angle_mode,
+                            &custom_constants,
+                        ))
+                    }
+                    Some(CalculationSnapshot::Numeric {
+                        calculator_id,
+                        args,
+                        output,
+                        custom_constants,
+                    }) if calculator_id == self.calcs[idx].id => {
+                        let output = if hidden {
+                            mask_result_text(&output, &args)
+                        } else {
+                            output
+                        };
+                        Some(solution_text_with_context(
+                            &self.calcs[idx],
+                            &args,
+                            &output,
+                            self.settings.steps_deeper && !hidden,
+                            AngleMode::Degrees,
+                            &custom_constants,
+                        ))
+                    }
+                    _ => None,
                 };
-                let constants = self.settings.constants.clone();
-                let text = if self.calcs[idx].text_run.is_some() {
-                    let mode = if self.expr_degrees {
-                        AngleMode::Degrees
-                    } else {
-                        AngleMode::Radians
+                if let Some(text) = text {
+                    let path = self.export_path.trim().to_string();
+                    self.export_msg = match std::fs::write(&path, text) {
+                        Ok(()) => format!("Worked solution written to {path}."),
+                        Err(e) => format!("Could not write {path}: {e}"),
                     };
-                    solution_text_for_text_with_context(
-                        self.calcs[idx].name,
-                        &self.list_input.clone(),
-                        &out_for_export,
-                        mode,
-                        &constants,
-                    )
                 } else {
-                    solution_text_with_context(
-                        &self.calcs[idx],
-                        &self.last_args.clone(),
-                        &out_for_export,
-                        self.settings.steps_deeper,
-                        AngleMode::Degrees,
-                        &constants,
-                    )
-                };
-                let path = self.export_path.trim().to_string();
-                self.export_msg = match std::fs::write(&path, text) {
-                    Ok(()) => format!("Worked solution written to {path}."),
-                    Err(e) => format!("Could not write {path}: {e}"),
-                };
+                    self.export_msg =
+                        "Run CALCULATE for the current calculator before exporting.".to_string();
+                }
             }
         }
         if !self.export_msg.is_empty() {
