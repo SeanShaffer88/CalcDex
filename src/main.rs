@@ -8443,17 +8443,25 @@ mod gui_acceptance {
 
         let ctx = egui::Context::default();
         apply_projection(&ctx, true);
-        assert_eq!(ctx.zoom_factor(), 1.5);
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
                 egui::vec2(760.0, 520.0),
             )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
             ..Default::default()
         };
-        ctx.run(raw, |ctx| {
+        let _ = ctx.run(raw, |ctx| {
+            let enter_calc = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+            assert!(enter_calc, "the acceptance frame must contain an Enter key");
             egui::CentralPanel::default().show(ctx, |ui| {
-                app.centre_ui(ui, true);
+                app.centre_ui(ui, enter_calc);
             });
         });
         assert!(
@@ -8461,6 +8469,25 @@ mod gui_acceptance {
             "Enter's calculation path did not produce the Circle result: {}",
             app.output
         );
+
+        // egui applies a zoom request at the next frame boundary. Render
+        // one more frame to verify that the minimum physical window is now
+        // using the configured 1.5x Projection scale.
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(760.0, 520.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.centre_ui(ui, false);
+                });
+            },
+        );
+        assert_eq!(ctx.zoom_factor(), 1.5);
         assert!(data.join("history.txt").exists());
 
         let _ = std::fs::remove_dir_all(&data);
