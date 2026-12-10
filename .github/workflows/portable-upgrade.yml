@@ -49,3 +49,17 @@ jobs:
           name: portable-upgrade-failure-${{ github.run_id }}
           path: portable-upgrade-test
           if-no-files-found: warn
+
+      - name: Publish upgrade diagnostic summary
+        if: failure()
+        shell: pwsh
+        run: |
+          $path = 'portable-upgrade-test/upgrade-test-transcript.txt'
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '## PortableApps upgrade diagnostic'
+          if (Test-Path -LiteralPath $path) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```text'
+            Get-Content -LiteralPath $path -Tail 200 | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value '```'
+          } else {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'The upgrade script did not create its transcript.'
+          }
