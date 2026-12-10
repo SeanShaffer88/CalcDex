@@ -45,10 +45,17 @@ function Find-TestTool([string]$name, [string[]]$candidates, [string[]]$searchRo
     }
     foreach ($root in $searchRoots) {
         if ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
-            $found = Get-ChildItem -LiteralPath $root -Filter $name -File -Recurse `
-                -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($found) {
-                return $found.FullName
+            $found = @(Get-ChildItem -LiteralPath $root -Filter $name -File -Recurse `
+                -ErrorAction SilentlyContinue)
+            # The Windows SDK tree also contains arm64 and x86 copies. The
+            # hosted runner is x64, so prefer that tool before falling back
+            # to the first match.
+            $preferred = $found | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+            if ($preferred) {
+                return $preferred.FullName
+            }
+            if ($found.Count -gt 0) {
+                return $found[0].FullName
             }
         }
     }
