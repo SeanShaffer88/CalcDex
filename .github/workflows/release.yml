@@ -6,8 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and attach assets to (e.g. v0.9.0)"
-        required: true
+        description: "Existing tag to build and attach assets to (e.g. v0.9.0). Leave empty for a rehearsal."
+        required: false
+      rehearsal:
+        description: "Rehearsal: build everything including the .paf.exe, upload as workflow artifacts, attach nothing to a release"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -26,11 +31,19 @@ jobs:
         id: meta
         shell: pwsh
         run: |
-          $tag = "${{ inputs.tag || github.ref_name }}"
-          $ver = $tag -replace '^v', ''
+          $rehearsal = "${{ inputs.rehearsal }}" -eq "true"
+          if ($rehearsal) {
+            $cargoToml = Get-Content -Raw Cargo.toml
+            $ver = [regex]::Match($cargoToml, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"').Groups[1].Value
+            $tag = "v$ver"
+          } else {
+            $tag = "${{ inputs.tag || github.ref_name }}"
+            $ver = $tag -replace '^v', ''
+          }
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "ver=$ver" >> $env:GITHUB_OUTPUT
-          Write-Host "Building release $tag (version $ver)"
+          "rehearsal=$($rehearsal.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "Building release $tag (version $ver, rehearsal=$rehearsal)"
       - name: Gate
         run: |
           cargo fmt --all -- --check
@@ -60,24 +73,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Rename-Item "dist/CalcDex-Setup.exe" "CalcDex-$tag-x64-Setup.exe"
           Get-ChildItem dist | Select-Object Name, Length
-      - name: Package portable zip
+      - name: Package portable (PortableApps.com)
         shell: pwsh
         run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
-          New-Item -ItemType Directory -Force -Path "dist/portable" | Out-Null
-          Copy-Item target/release/CalcDex.exe "dist/portable/"
-          Copy-Item README.md "dist/portable/"
-          Copy-Item LICENSE "dist/portable/"
-          Copy-Item installer/PORTABLE.txt "dist/portable/"
-          Compress-Archive -Path "dist/portable/*" -DestinationPath "dist/CalcDex-$tag-x64-Portable.zip"
+          $ver = "${{ steps.meta.outputs.ver }}"
+          # The payload folder the PAF wrapper stages into App\CalcDex.
+          New-Item -ItemType Directory -Force -Path "dist/payload" | Out-Null
+          Copy-Item target/release/CalcDex.exe "dist/payload/"
+          Copy-Item LICENSE "dist/payload/"
+          # The wrapper fetches the shared DevTools PAF build at its
+          # pinned commit and runs the release-mode preflight, the
+          # launcher generation, the branded wizard and the read-back
+          # check. Any failure stops the release here.
+          & "packaging/build-paf.ps1" -PayloadDir "dist/payload" -Version $ver -OutputDir "dist"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist | Select-Object Name, Length
       - name: Write SHA256SUMS.txt
         shell: pwsh
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.ver }}"
           $assets = @(
             "CalcDex-$tag-x64-Setup.exe",
-            "CalcDex-$tag-x64-Portable.zip"
+            "CalcDexPortable_$ver.paf.exe"
           )
           $lines = foreach ($name in $assets) {
             $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLower()
@@ -85,11 +103,21 @@ jobs:
           }
           $lines | Set-Content "dist/SHA256SUMS.txt" -Encoding ascii
           Get-Content "dist/SHA256SUMS.txt"
+      - name: Upload rehearsal artifacts
+        if: ${{ steps.meta.outputs.rehearsal == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: calcdex-${{ steps.meta.outputs.tag }}-rehearsal
+          path: |
+            dist/CalcDex-${{ steps.meta.outputs.tag }}-x64-Setup.exe
+            dist/CalcDexPortable_${{ steps.meta.outputs.ver }}.paf.exe
+            dist/SHA256SUMS.txt
       - name: Attach to release
+        if: ${{ steps.meta.outputs.rehearsal != 'true' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           files: |
             dist/CalcDex-${{ steps.meta.outputs.tag }}-x64-Setup.exe
-            dist/CalcDex-${{ steps.meta.outputs.tag }}-x64-Portable.zip
+            dist/CalcDexPortable_${{ steps.meta.outputs.ver }}.paf.exe
             dist/SHA256SUMS.txt
