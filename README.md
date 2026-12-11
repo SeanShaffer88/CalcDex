@@ -33,12 +33,12 @@ this build.
 
 ## App preview
 
-![Age Calculator in the earlier CalcDex layout](docs/screenshots/age-calculator.png)
+![CalcDex 0.10.5 expression calculator on Windows 11](docs/screenshots/calcdex-0.10.5-windows.png)
 
-Historical capture from 0.1.1. The current layout may differ.
+CalcDex 0.10.5 on Windows 11.
 
 <details>
-<summary>More screenshots</summary>
+<summary>Earlier screenshot (0.1.1)</summary>
 
 ![CalcDex: calculation log](docs/screenshots/calculation-log.png)
 
@@ -274,8 +274,7 @@ it never downloads or installs anything by itself.
 
 Real captures during testing, taken during the v0.1.1 field
 test (2026-10-25). They show the OLD left column — v0.1.2 makes the
-lists brighter, larger, and single-line; a fresh main-window capture
-after the readability fix is still needed.
+lists brighter, larger, and single-line. For the current release, see the [app preview](#app-preview).
 
 ![Age Calculator in v0.1.1 — merged Birth Date and End Date fields with format hints and Today? buttons](docs/screenshots/age-calculator.png)
 
