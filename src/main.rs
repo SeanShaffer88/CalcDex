@@ -868,6 +868,7 @@ fn cli(args: &[String]) -> i32 {
                 | "compare"
                 | "--compare"
                 | "expr"
+                | "rpn"
         ) || calcs.iter().any(|calc| calc.id == command);
         if !is_read_only || export_path.is_some() || save_example.is_some() {
             return discovery_error(json, "--stateless allows calculator runs and discovery, without exports or saved examples.");
@@ -919,7 +920,7 @@ fn cli(args: &[String]) -> i32 {
         return cli_compare_records(first, second, &calcs, demo, reveal, json);
     }
     if args[0] == "rpn" {
-        return cli_rpn(&args[1..], json);
+        return cli_rpn(&args[1..], json, stateless);
     }
     if args[0] == "--clean" || args[0] == "--uninstall" {
         return cli_clean(args[0] == "--uninstall", dry_run, silent, json);
@@ -1716,7 +1717,7 @@ set open <file>              list a set file's problems (never answers)
 --formula-sheet <Category|All> <file>  write a printable formula sheet (formula + symbol meanings per calculator)
 --save-example \"<title>\" [--note \"<note>\"]  with a run: save it as a named class example in the examples library
 --examples                   list the saved class examples
---open-example \"<title>\"     print a saved example's problem + worked solution\n--favourite <id>             add a calculator to the favourites in the settings file\n--unfavourite <id>           remove it again\n--batch <id> <in.csv> <out.csv>  run one calculator over a CSV file (header row names the fields; see README). An existing output file needs --force (backed up to .bak first)\n--force                      allow --batch to overwrite its output file (with backup)\n--sig-figs <n>               also show the headline rounded to n significant figures (display only; may appear anywhere)\n--decimals <n>               also show the headline to n decimal places (display only)\n--format <mode[:n]>         the unified display format: off, sig-figs:3, decimals:2, engineering, auto (auto = precision inferred from your inputs), exact (fractions labelled exact, pi geometry also shows its exact form like 25*pi, rational expressions worked out exactly)\n--steps <standard|deeper>  deeper steps: the formula, the formula with your values in it, the working, and the result, in labelled stages\n--rounding <mode>            half-up, bankers or truncate — applies to the display formats above\n--as <format>                print a run's result as plain, latex, scientific or csv\n--spec <min> <max>           after a run, check legacy all-result lines (limits included)\n--spec <result> <unit> <min> <max>  check one selected result with its unrounded value; JSON includes the same verdict\n<calculator-id> <numbers...> run one calculator; numbers in the order of its labelled inputs\n<calculator-id> --example    run the calculator's built-in teaching example\n<calculator-id> --vary <field> <start> <end> <step> <other numbers...>\n                             sweep one input (field numbered from 0, as in --describe);\n                             the other numbers are the remaining inputs in order\nexpr \"<expression>\"          evaluate a free expression, e.g. CalcDex expr \"sqrt(2)/2\" (--degrees/--radians choose the trig mode; degrees is the default)\nrpn \"<tokens>\" [--stack] [--state <name>]\n                             run HP-42S-style RPN tokens, e.g. CalcDex rpn \"2 3 + 4 *\" prints 20.0000; --stack shows T/Z/Y/X; --state keeps the stack and variables between runs (saved in the data folder)\n<calculator-id> <numbers> --check <answer>\n                             check your own answer against the run (a number, or a fraction like 3/4 for the fraction calculators)\n<calculator-id> <numbers> --export <path>\n                             save a shareable calculation record: formula version, assumptions, labelled inputs/units, steps and results\n--reopen <record.txt>       recompute a saved calculation record without retyping its inputs\n--compare <a.txt> <b.txt>   recompute two exported records and show their results side by side\n<calculator-id> --practice --seed <n> [--answer <x>]\n                             print a practice problem made from the seed; with --answer, check your answer and show the worked solution\nexpr \"<expression in x>\" --plot <from> <to>\n                             print the plot as CSV x,y sample points (the command-line form of the plot; a blank y means the function is not defined there)\n\nDates: a date is entered as ONE argument in MM/DD/YYYY form \u{2014} for example\n  CalcDex age 04/23/1988 10/25/2026\nThe older three-number form still works: CalcDex age 1988 4 23 2026 10 25\n\nNumbers may use scientific notation (e.g. 6.022e23, 1.5e-3), and many fields accept typed quantities in quotes (e.g. CalcDex bmi \"154 lb\" \"5 ft 9 in\") — they are converted into the field's unit. Results show the formula, substituted values, and full precision.\n\nExpressions may use the CODATA constants by name (CalcDex expr \"h*c/500e-9\"), your own --define constants, and measurements with uncertainties (CalcDex expr \"10 \u{b1} 0.2 + 5 \u{b1} 0.1\" — also written 10 +/- 0.2): the uncertainty is carried through every operation and the propagation steps are shown. List calculators accept values separated by commas, spaces, tabs, semicolons or new lines — a pasted column in quotes works as one argument.\n\nExample: CalcDex compound-interest 1000 5 10");
+--open-example \"<title>\"     print a saved example's problem + worked solution\n--favourite <id>             add a calculator to the favourites in the settings file\n--unfavourite <id>           remove it again\n--batch <id> <in.csv> <out.csv>  run one calculator over a CSV file (header row names the fields; see README). An existing output file needs --force (backed up to .bak first)\n--force                      allow --batch to overwrite its output file (with backup)\n--sig-figs <n>               also show the headline rounded to n significant figures (display only; may appear anywhere)\n--decimals <n>               also show the headline to n decimal places (display only)\n--format <mode[:n]>         the unified display format: off, sig-figs:3, decimals:2, engineering, auto (auto = precision inferred from your inputs), exact (fractions labelled exact, pi geometry also shows its exact form like 25*pi, rational expressions worked out exactly)\n--steps <standard|deeper>  deeper steps: the formula, the formula with your values in it, the working, and the result, in labelled stages\n--rounding <mode>            half-up, bankers or truncate — applies to the display formats above\n--as <format>                print a run's result as plain, latex, scientific or csv\n--spec <min> <max>           after a run, check legacy all-result lines (limits included)\n--spec <result> <unit> <min> <max>  check one selected result with its unrounded value; JSON includes the same verdict\n<calculator-id> <numbers...> run one calculator; numbers in the order of its labelled inputs\n<calculator-id> --example    run the calculator's built-in teaching example\n<calculator-id> --vary <field> <start> <end> <step> <other numbers...>\n                             sweep one input (field numbered from 0, as in --describe);\n                             the other numbers are the remaining inputs in order\nexpr \"<expression>\"          evaluate a free expression, e.g. CalcDex expr \"sqrt(2)/2\" (--degrees/--radians choose the trig mode; degrees is the default)\nrpn \"<tokens>\" [--number-mode binary|decimal] [--stack] [--state <name>]\n                             run HP-42S-style RPN tokens, e.g. CalcDex rpn \"2 3 + 4 *\" prints 20.0000; --stack shows T/Z/Y/X; --state keeps the stack and variables between runs (saved in the data folder)\n<calculator-id> <numbers> --check <answer>\n                             check your own answer against the run (a number, or a fraction like 3/4 for the fraction calculators)\n<calculator-id> <numbers> --export <path>\n                             save a shareable calculation record: formula version, assumptions, labelled inputs/units, steps and results\n--reopen <record.txt>       recompute a saved calculation record without retyping its inputs\n--compare <a.txt> <b.txt>   recompute two exported records and show their results side by side\n<calculator-id> --practice --seed <n> [--answer <x>]\n                             print a practice problem made from the seed; with --answer, check your answer and show the worked solution\nexpr \"<expression in x>\" --plot <from> <to>\n                             print the plot as CSV x,y sample points (the command-line form of the plot; a blank y means the function is not defined there)\n\nDates: a date is entered as ONE argument in MM/DD/YYYY form \u{2014} for example\n  CalcDex age 04/23/1988 10/25/2026\nThe older three-number form still works: CalcDex age 1988 4 23 2026 10 25\n\nNumbers may use scientific notation (e.g. 6.022e23, 1.5e-3), and many fields accept typed quantities in quotes (e.g. CalcDex bmi \"154 lb\" \"5 ft 9 in\") — they are converted into the field's unit. Results show the formula, substituted values, and full precision.\n\nExpressions may use the CODATA constants by name (CalcDex expr \"h*c/500e-9\"), your own --define constants, and measurements with uncertainties (CalcDex expr \"10 \u{b1} 0.2 + 5 \u{b1} 0.1\" — also written 10 +/- 0.2): the uncertainty is carried through every operation and the propagation steps are shown. List calculators accept values separated by commas, spaces, tabs, semicolons or new lines — a pasted column in quotes works as one argument.\n\nExample: CalcDex compound-interest 1000 5 10");
         return 0;
     }
     // expr "<expression>" (item #5): free-expression shortcut alias.
@@ -2235,16 +2236,26 @@ fn json_escape(s: &str) -> String {
 /// stderr, so `--json` output on stdout stays parseable). Exit
 /// codes match the rest of the CLI: 0 = done / nothing to do /
 /// the user said no, 1 = refused or a removal failed.
-/// `CalcDex rpn "<tokens>"` — the RPN stack machine (P1).
-fn cli_rpn(args: &[String], json: bool) -> i32 {
-    use calcdex::rpn::{state, Session};
+/// RPN stack machine (binary by default; 34-digit decimal by request).
+fn cli_rpn(args: &[String], json: bool, stateless: bool) -> i32 {
     let mut show_stack = false;
+    let mut decimal = false;
     let mut state_name: Option<String> = None;
     let mut parts: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--stack" => show_stack = true,
+            "--number-mode" => {
+                i += 1;
+                decimal = match args.get(i).map(String::as_str) {
+                    Some("binary") => false,
+                    Some("decimal") => true,
+                    _ => {
+                        return rpn_fail(json, "RPN-111", "--number-mode takes binary or decimal.")
+                    }
+                };
+            }
             "--state" => {
                 i += 1;
                 match args.get(i) {
@@ -2259,37 +2270,61 @@ fn cli_rpn(args: &[String], json: bool) -> i32 {
         }
         i += 1;
     }
-    let fail = |code: &str, msg: &str| -> i32 {
-        if json {
-            let esc = msg.replace('\\', "\\\\").replace('"', "\\\"");
-            println!("{{\"ok\":false,\"code\":\"{code}\",\"error\":\"{esc}\"}}");
-        } else {
-            eprintln!("{msg}");
-        }
-        1
-    };
-    let (mut session, read_only) = match &state_name {
-        Some(n) => match state::load(n) {
+    if stateless && state_name.is_some() {
+        return rpn_fail(
+            json,
+            "RPN-106",
+            "--stateless cannot save or read a named state.",
+        );
+    }
+    let line = parts.join(" ");
+    if decimal {
+        cli_rpn_number::<calcdex::rpn::dec::Dec>(state_name.as_deref(), &line, json, show_stack)
+    } else {
+        cli_rpn_number::<f64>(state_name.as_deref(), &line, json, show_stack)
+    }
+}
+
+fn rpn_fail(json: bool, code: &str, msg: &str) -> i32 {
+    if json {
+        println!(
+            "{{\"ok\":false,\"code\":\"{code}\",\"error\":\"{}\"}}",
+            json_escape(msg)
+        );
+    } else {
+        eprintln!("{msg}");
+    }
+    1
+}
+
+fn cli_rpn_number<N: calcdex::rpn::number::RpnNumber>(
+    state_name: Option<&str>,
+    line: &str,
+    json: bool,
+    show_stack: bool,
+) -> i32 {
+    use calcdex::rpn::{state, Session};
+    let (mut session, read_only) = match state_name {
+        Some(n) => match state::load_number::<N>(n) {
             Ok(l) => {
                 if let Some(note) = &l.note {
                     eprintln!("{note}");
                 }
                 (l.session, l.read_only)
             }
-            Err(e) => return fail(e.code, &e.to_string()),
+            Err(e) => return rpn_fail(json, e.code, &e.to_string()),
         },
-        None => (Session::new(), false),
+        None => (Session::with_number(), false),
     };
-    let line = parts.join(" ");
-    let result = session.exec_line(&line);
+    let result = session.exec_line(line);
     // Save even after an error: tokens before the failing one stay applied.
-    if let (Some(n), false) = (&state_name, read_only) {
-        if let Err(e) = state::save(n, &session) {
-            return fail(e.code, &e.to_string());
+    if let (Some(n), false) = (state_name, read_only) {
+        if let Err(e) = state::save_number(n, &session) {
+            return rpn_fail(json, e.code, &e.to_string());
         }
     }
     if let Err(e) = result {
-        return fail(e.code, &e.to_string());
+        return rpn_fail(json, e.code, &e.to_string());
     }
     if json {
         println!("{}", session.to_json());

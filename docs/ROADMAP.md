@@ -1,10 +1,9 @@
 # Roadmap — what CalcDex does NOT do yet (honest list)
 
-The RPN / programmable mode (Free42 + Plus42 functionality) is
-planned in [RPN_PLAN.md](RPN_PLAN.md). The lists below date from
-v0.1.1 and have not all been re-checked against v0.9.0; items
-shipped since then (dates, log, engineering, units in expressions)
-may still appear.
+The adopted RPN / programmable mode (Free42 + Plus42 functionality)
+has its own [phase plan and acceptance checks](RPN_PLAN.md).
+The list below records the older calculator-family gaps. It is not a
+claim that live data or jurisdiction tables are approved for the offline app.
 
 Done since v0.1 (removed from the gap list): merged MM/DD/YYYY date
 fields with Today? buttons and end-date wording, CLI one-argument
@@ -32,10 +31,13 @@ deliberate v0.2 candidate.
 
 ## Needs multi-list / graphical input the current signature can't do honestly
 - Correlation & linear regression (two paired lists) — v0.2 signature
-  extension (pair-lists exist; a two-series variant is planned).
+  extension. `linear-regression` now reports correlation and residuals
+  for paired values. Separate X/Y series input is still open.
 - Matrix calculators (add/multiply/inverse/determinant) — needs a
   matrix input convention.
-- Graphing / plotting calculators; geometry with drawn shapes.
+- Expression plotting is available in the window and as CSV from the
+  CLI. Other graphing calculators and geometry with drawn shapes are
+  still open.
 - Triangle solver from any 3 known parts (law of sines/cosines with
   case selection) — planned as mode-input calculators in v0.2.
 - Complex-number arithmetic suite; polynomial factoring beyond
@@ -44,7 +46,7 @@ deliberate v0.2 candidate.
 - Fraction↔decimal with repeating-decimal detection (v0.1 converts
   plainly).
 
-## Formulaic, planned for v0.2 slices (no blocker, just not in v0.1)
+## Older formula candidates (not part of RPN completion)
 - Wind chill & heat index (formulas), dew point.
 - More chemistry: molality, normality, ppm↔molarity with molar mass,
   titration, gas density, STP conversions, Avogadro variants.

@@ -2,19 +2,24 @@
 //!
 //! Clean-room (see docs/RPN_PLAN.md): behaviour comes from the
 //! published HP-42S manual and public Free42 docs, not upstream
-//! source. Numbers are f64 for now (Free42 "Binary" equivalent);
-//! P2 swaps in 34-digit decimal.
+//! source. Binary and 34-digit decimal use the same stack and command dispatch.
 //!
 //! Errors never panic: every failure is an `RpnError` with a stable
 //! code and plain-words message, and a failing operation leaves the
 //! stack untouched.
 
+pub mod bigint;
+pub mod consts;
+pub mod dec;
+pub mod dec_math;
 pub mod display;
+pub mod number;
 pub mod state;
+use number::RpnNumber;
 
-use display::{format_num, Disp};
+use display::Disp;
 use std::collections::BTreeMap;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use std::fmt;
 
 /// Upper bounds (memory / runtime caps, AGENTS.md).
@@ -107,15 +112,15 @@ fn finite(x: f64) -> Result<f64, RpnError> {
 }
 
 #[derive(Clone, Debug)]
-pub struct Session {
+pub struct Session<N = f64> {
     /// stack[0] = X, 1 = Y, 2 = Z, 3 = T.
-    pub stack: [f64; 4],
-    pub lastx: f64,
+    pub stack: [N; 4],
+    pub lastx: N,
     /// Stack lift enabled (a number entry lifts the stack).
     pub lift: bool,
     pub angle: Angle,
     pub disp: Disp,
-    pub vars: BTreeMap<String, f64>,
+    pub vars: BTreeMap<String, N>,
 }
 
 impl Default for Session {
@@ -130,6 +135,9 @@ struct Tok {
 }
 
 fn tokenize(line: &str) -> Result<Vec<Tok>, RpnError> {
+    if line.len() > 1_000_000 {
+        return Err(RpnError::new("RPN-109", "The input is too long."));
+    }
     let mut out = Vec::new();
     let mut chars = line.chars().peekable();
     while let Some(&c) = chars.peek() {
@@ -179,18 +187,22 @@ fn tokenize(line: &str) -> Result<Vec<Tok>, RpnError> {
 
 /// A number token: digits with optional sign, point and exponent.
 /// Rejects words like "inf" / "nan" that Rust's parser would accept.
-fn parse_number(t: &str) -> Option<f64> {
+fn looks_numeric(t: &str) -> bool {
     let b = t.as_bytes();
-    let first = *b.first()?;
+    let Some(&first) = b.first() else {
+        return false;
+    };
     let starts_ok = first.is_ascii_digit()
         || first == b'.'
         || ((first == b'-' || first == b'+')
             && b.get(1).is_some_and(|c| c.is_ascii_digit() || *c == b'.'));
-    if !starts_ok
-        || !t
-            .bytes()
+    starts_ok
+        && t.bytes()
             .all(|c| c.is_ascii_digit() || b".+-eE".contains(&c))
-    {
+}
+
+fn parse_number(t: &str) -> Option<f64> {
+    if !looks_numeric(t) {
         return None;
     }
     t.parse::<f64>().ok().filter(|v| v.is_finite())
@@ -273,9 +285,15 @@ fn comb_perm(n: f64, k: f64, perm: bool) -> Result<f64, RpnError> {
 
 impl Session {
     pub fn new() -> Self {
+        Self::with_number()
+    }
+}
+
+impl<N: RpnNumber> Session<N> {
+    pub fn with_number() -> Self {
         Session {
-            stack: [0.0; 4],
-            lastx: 0.0,
+            stack: std::array::from_fn(|_| N::zero()),
+            lastx: N::zero(),
             lift: true,
             angle: Angle::Deg,
             disp: Disp::Fix(4),
@@ -283,12 +301,12 @@ impl Session {
         }
     }
 
-    pub fn x(&self) -> f64 {
-        self.stack[0]
+    pub fn x(&self) -> N {
+        self.stack[0].clone()
     }
 
     pub fn display_x(&self) -> String {
-        format_num(self.stack[0], self.disp)
+        self.stack[0].render(self.disp)
     }
 
     /// Four lines, T first, X last.
@@ -296,59 +314,47 @@ impl Session {
         ["T", "Z", "Y", "X"]
             .iter()
             .zip([3usize, 2, 1, 0])
-            .map(|(n, i)| format!("{n}: {}", format_num(self.stack[i], self.disp)))
+            .map(|(n, i)| format!("{n}: {}", self.stack[i].render(self.disp)))
             .collect::<Vec<_>>()
             .join("\n")
     }
 
     pub fn to_json(&self) -> String {
-        let f = |i: usize| format!("\"{}\"", format_num(self.stack[i], self.disp));
+        let f = |i: usize| format!("\"{}\"", self.stack[i].render(self.disp));
         format!(
-            "{{\"ok\":true,\"x\":{},\"y\":{},\"z\":{},\"t\":{},\"lastx\":\"{}\",\"angle\":\"{}\",\"disp\":\"{}\"}}",
+            "{{\"ok\":true,\"x\":{},\"y\":{},\"z\":{},\"t\":{},\"lastx\":\"{}\",\"angle\":\"{}\",\"disp\":\"{}\",\"number_mode\":\"{}\"}}",
             f(0),
             f(1),
             f(2),
             f(3),
-            format_num(self.lastx, self.disp),
+            self.lastx.render(self.disp),
             self.angle.label(),
-            self.disp.label()
+            self.disp.label(),
+            N::MODE
         )
     }
 
-    fn push_value(&mut self, x: f64) {
+    fn push_value(&mut self, x: N) {
         if self.lift {
-            self.stack[3] = self.stack[2];
-            self.stack[2] = self.stack[1];
-            self.stack[1] = self.stack[0];
+            self.stack[3] = self.stack[2].clone();
+            self.stack[2] = self.stack[1].clone();
+            self.stack[1] = self.stack[0].clone();
         }
         self.stack[0] = x;
         self.lift = true;
     }
 
-    fn unary(
-        &mut self,
-        f: impl FnOnce(f64, Angle) -> Result<f64, RpnError>,
-    ) -> Result<(), RpnError> {
-        let x = self.stack[0];
-        let r = finite(f(x, self.angle)?)?;
-        self.lastx = x;
-        self.stack[0] = r;
+    fn apply_unary(&mut self, r: N) {
+        self.lastx = std::mem::replace(&mut self.stack[0], r);
         self.lift = true;
-        Ok(())
     }
 
-    fn binary(
-        &mut self,
-        f: impl FnOnce(f64, f64) -> Result<f64, RpnError>,
-    ) -> Result<(), RpnError> {
-        let (y, x) = (self.stack[1], self.stack[0]);
-        let r = finite(f(y, x)?)?;
-        self.lastx = x;
-        self.stack[0] = r;
-        self.stack[1] = self.stack[2];
-        self.stack[2] = self.stack[3];
-        self.lift = true;
-        Ok(())
+    fn apply_binary(&mut self, r: N, drops_stack: bool) {
+        self.apply_unary(r);
+        if drops_stack {
+            self.stack[1] = self.stack[2].clone();
+            self.stack[2] = self.stack[3].clone();
+        }
     }
 
     fn name_arg(toks: &[Tok], i: &mut usize, cmd: &str) -> Result<String, RpnError> {
@@ -388,36 +394,21 @@ impl Session {
         }
     }
 
-    fn store(&mut self, name: String, v: f64) -> Result<(), RpnError> {
+    fn store(&mut self, name: String, v: N) -> Result<(), RpnError> {
         if !self.vars.contains_key(&name) && self.vars.len() >= MAX_VARS {
             return Err(RpnError::new("RPN-110", "Too many variables."));
         }
-        self.vars.insert(name, finite(v)?);
+        self.vars.insert(name, v);
         Ok(())
     }
 
-    fn var(&self, name: &str) -> Result<f64, RpnError> {
-        self.vars.get(name).copied().ok_or_else(|| {
+    fn var(&self, name: &str) -> Result<N, RpnError> {
+        self.vars.get(name).cloned().ok_or_else(|| {
             RpnError::new(
                 "RPN-105",
                 format!("Nonexistent: no variable named '{name}'."),
             )
         })
-    }
-
-    fn arith(op: char, a: f64, b: f64) -> Result<f64, RpnError> {
-        match op {
-            '+' => Ok(a + b),
-            '-' => Ok(a - b),
-            '*' => Ok(a * b),
-            _ => {
-                if b == 0.0 {
-                    Err(div0())
-                } else {
-                    Ok(a / b)
-                }
-            }
-        }
     }
 
     /// Run one line of tokens. On error the failing operation has
@@ -429,7 +420,7 @@ impl Session {
             let t = &toks[i];
             i += 1;
             if !t.quoted {
-                if let Some(n) = parse_number(&t.text) {
+                if let Some(n) = N::parse_input(&t.text)? {
                     self.push_value(n);
                     continue;
                 }
@@ -444,96 +435,23 @@ impl Session {
             }
             let w = t.text.to_uppercase();
             match w.as_str() {
-                "+" => self.binary(|y, x| finite(y + x))?,
-                "-" => self.binary(|y, x| Ok(y - x))?,
-                "*" | "×" => self.binary(|y, x| Ok(y * x))?,
-                "/" | "÷" => self.binary(|y, x| if x == 0.0 { Err(div0()) } else { Ok(y / x) })?,
-                "Y^X" => self.binary(|y, x| {
-                    if y == 0.0 && x < 0.0 {
-                        Err(div0())
-                    } else if y < 0.0 && !is_int(x) {
-                        Err(invalid())
-                    } else {
-                        Ok(y.powf(x))
-                    }
-                })?,
-                "MOD" => self.binary(|y, x| if x == 0.0 { Err(div0()) } else { Ok(y - x * (y / x).floor()) })?,
-                "COMB" => self.binary(|y, x| comb_perm(y, x, false))?,
-                "PERM" => self.binary(|y, x| comb_perm(y, x, true))?,
-                "%" => {
-                    let (y, x) = (self.stack[1], self.stack[0]);
-                    let r = finite(y * x / 100.0)?;
-                    self.lastx = x;
-                    self.stack[0] = r;
-                    self.lift = true;
-                }
-                "%CH" => {
-                    let (y, x) = (self.stack[1], self.stack[0]);
-                    if y == 0.0 {
-                        return Err(div0());
-                    }
-                    let r = finite((x - y) / y * 100.0)?;
-                    self.lastx = x;
-                    self.stack[0] = r;
-                    self.lift = true;
-                }
-                "1/X" => self.unary(|x, _| if x == 0.0 { Err(div0()) } else { Ok(1.0 / x) })?,
-                "X^2" => self.unary(|x, _| Ok(x * x))?,
-                "SQRT" | "√X" => self.unary(|x, _| if x < 0.0 { Err(invalid()) } else { Ok(x.sqrt()) })?,
-                "E^X" => self.unary(|x, _| Ok(x.exp()))?,
-                "10^X" => self.unary(|x, _| Ok(10f64.powf(x)))?,
-                "E^X-1" => self.unary(|x, _| Ok(x.exp_m1()))?,
-                "LN" => self.unary(|x, _| if x <= 0.0 { Err(invalid()) } else { Ok(x.ln()) })?,
-                "LOG" => self.unary(|x, _| if x <= 0.0 { Err(invalid()) } else { Ok(x.log10()) })?,
-                "LN1+X" => self.unary(|x, _| if x <= -1.0 { Err(invalid()) } else { Ok(x.ln_1p()) })?,
-                "ABS" => self.unary(|x, _| Ok(x.abs()))?,
-                "CHS" | "+/-" => self.unary(|x, _| Ok(-x))?,
-                "IP" => self.unary(|x, _| Ok(x.trunc()))?,
-                "FP" => self.unary(|x, _| Ok(x.fract()))?,
-                "FACT" => self.unary(|x, _| fact(x))?,
-                "SIN" => self.unary(|x, a| Ok(sin_a(x, a)))?,
-                "COS" => self.unary(|x, a| Ok(cos_a(x, a)))?,
-                "TAN" => self.unary(tan_a)?,
-                "ASIN" => self.unary(|x, a| {
-                    if x.abs() > 1.0 {
-                        Err(invalid())
-                    } else {
-                        Ok(to_angle_units(x.asin(), a))
-                    }
-                })?,
-                "ACOS" => self.unary(|x, a| {
-                    if x.abs() > 1.0 {
-                        Err(invalid())
-                    } else {
-                        Ok(to_angle_units(x.acos(), a))
-                    }
-                })?,
-                "ATAN" => self.unary(|x, a| Ok(to_angle_units(x.atan(), a)))?,
-                "SINH" => self.unary(|x, _| Ok(x.sinh()))?,
-                "COSH" => self.unary(|x, _| Ok(x.cosh()))?,
-                "TANH" => self.unary(|x, _| Ok(x.tanh()))?,
-                "ASINH" => self.unary(|x, _| Ok(x.asinh()))?,
-                "ACOSH" => self.unary(|x, _| if x < 1.0 { Err(invalid()) } else { Ok(x.acosh()) })?,
-                "ATANH" => self.unary(|x, _| if x.abs() >= 1.0 { Err(invalid()) } else { Ok(x.atanh()) })?,
-                "D-R" | "→RAD" => self.unary(|x, _| Ok(x.to_radians()))?,
-                "R-D" | "→DEG" => self.unary(|x, _| Ok(x.to_degrees()))?,
-                "PI" | "π" => self.push_value(PI),
+                "PI" | "\u{03a0}" => self.push_value(N::pi()),
                 "LASTX" => {
-                    let l = self.lastx;
+                    let l = self.lastx.clone();
                     self.push_value(l);
                 }
                 "ENTER" | "ENTER^" | "↑" => {
-                    self.stack[3] = self.stack[2];
-                    self.stack[2] = self.stack[1];
-                    self.stack[1] = self.stack[0];
+                    self.stack[3] = self.stack[2].clone();
+                    self.stack[2] = self.stack[1].clone();
+                    self.stack[1] = self.stack[0].clone();
                     self.lift = false;
                 }
                 "CLX" => {
-                    self.stack[0] = 0.0;
+                    self.stack[0] = N::zero();
                     self.lift = false;
                 }
                 "CLST" => {
-                    self.stack = [0.0; 4];
+                    self.stack = std::array::from_fn(|_| N::zero());
                     self.lift = false;
                 }
                 "X<>Y" | "SWAP" => {
@@ -557,7 +475,7 @@ impl Session {
                 "ENG" => self.disp = Disp::Eng(Self::digits_arg(&toks, &mut i, "ENG")?),
                 "STO" => {
                     let n = Self::name_arg(&toks, &mut i, "STO")?;
-                    self.store(n, self.stack[0])?;
+                    self.store(n, self.stack[0].clone())?;
                 }
                 "RCL" => {
                     let n = Self::name_arg(&toks, &mut i, "RCL")?;
@@ -572,24 +490,29 @@ impl Session {
                 "STO+" | "STO-" | "STO*" | "STO/" => {
                     let op = w.chars().nth(3).unwrap_or('+');
                     let n = Self::name_arg(&toks, &mut i, &w)?;
-                    let v = Self::arith(op, self.var(&n)?, self.stack[0])?;
+                    let v = N::arith(op, &self.var(&n)?, &self.stack[0])?;
                     self.store(n, v)?;
                 }
                 "RCL+" | "RCL-" | "RCL*" | "RCL/" => {
                     let op = w.chars().nth(3).unwrap_or('+');
                     let n = Self::name_arg(&toks, &mut i, &w)?;
                     let v = self.var(&n)?;
-                    let x = self.stack[0];
-                    let r = finite(Self::arith(op, x, v)?)?;
-                    self.lastx = x;
-                    self.stack[0] = r;
-                    self.lift = true;
+                    let r = N::arith(op, &self.stack[0], &v)?;
+                    self.apply_unary(r);
                 }
                 _ => {
+                    if let Some(value) = N::binary(&w, &self.stack[1], &self.stack[0]) {
+                        self.apply_binary(value?, !matches!(w.as_str(), "%" | "%CH"));
+                        continue;
+                    }
+                    if let Some(value) = N::unary(&w, &self.stack[0], self.angle) {
+                        self.apply_unary(value?);
+                        continue;
+                    }
                     return Err(RpnError::new(
                         "RPN-100",
                         format!("Unknown token '{}'. Numbers, operators and HP-42S names such as ENTER, SIN, STO are accepted.", t.text),
-                    ))
+                    ));
                 }
             }
         }
