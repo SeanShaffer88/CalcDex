@@ -15,6 +15,7 @@ pub mod dec_math;
 pub mod display;
 pub mod number;
 pub mod state;
+pub mod value;
 use number::RpnNumber;
 
 use display::Disp;
@@ -121,6 +122,8 @@ pub struct Session<N = f64> {
     pub angle: Angle,
     pub disp: Disp,
     pub vars: BTreeMap<String, N>,
+    pub polar: bool,
+    pub alpha: String,
 }
 
 impl Default for Session {
@@ -183,6 +186,25 @@ fn tokenize(line: &str) -> Result<Vec<Tok>, RpnError> {
         }
     }
     Ok(out)
+}
+
+const MAX_ALPHA: usize = 128;
+
+fn json_quote(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A number token: digits with optional sign, point and exponent.
@@ -298,6 +320,8 @@ impl<N: RpnNumber> Session<N> {
             angle: Angle::Deg,
             disp: Disp::Fix(4),
             vars: BTreeMap::new(),
+            polar: false,
+            alpha: String::new(),
         }
     }
 
@@ -306,7 +330,11 @@ impl<N: RpnNumber> Session<N> {
     }
 
     pub fn display_x(&self) -> String {
-        self.stack[0].render(self.disp)
+        self.render_value(&self.stack[0])
+    }
+
+    fn render_value(&self, value: &N) -> String {
+        value.render_in(self.disp, self.angle, self.polar)
     }
 
     /// Four lines, T first, X last.
@@ -314,20 +342,35 @@ impl<N: RpnNumber> Session<N> {
         ["T", "Z", "Y", "X"]
             .iter()
             .zip([3usize, 2, 1, 0])
-            .map(|(n, i)| format!("{n}: {}", self.stack[i].render(self.disp)))
+            .map(|(n, i)| format!("{n}: {}", self.render_value(&self.stack[i])))
             .collect::<Vec<_>>()
             .join("\n")
     }
 
     pub fn to_json(&self) -> String {
-        let f = |i: usize| format!("\"{}\"", self.stack[i].render(self.disp));
+        let f = |i: usize| json_quote(&self.render_value(&self.stack[i]));
+        let typed = if N::TYPED {
+            let raw = |v: &N| v.exact_json().unwrap_or_else(|| "null".into());
+            format!(
+                ",\"typed\":true,\"coordinates\":\"{}\",\"alpha\":{},\"values\":{{\"x\":{},\"y\":{},\"z\":{},\"t\":{},\"lastx\":{}}}",
+                if self.polar { "polar" } else { "rectangular" },
+                json_quote(&self.alpha),
+                raw(&self.stack[0]),
+                raw(&self.stack[1]),
+                raw(&self.stack[2]),
+                raw(&self.stack[3]),
+                raw(&self.lastx),
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "{{\"ok\":true,\"x\":{},\"y\":{},\"z\":{},\"t\":{},\"lastx\":\"{}\",\"angle\":\"{}\",\"disp\":\"{}\",\"number_mode\":\"{}\"}}",
+            "{{\"ok\":true,\"x\":{},\"y\":{},\"z\":{},\"t\":{},\"lastx\":{},\"angle\":\"{}\",\"disp\":\"{}\",\"number_mode\":\"{}\"{typed}}}",
             f(0),
             f(1),
             f(2),
             f(3),
-            self.lastx.render(self.disp),
+            json_quote(&self.render_value(&self.lastx)),
             self.angle.label(),
             self.disp.label(),
             N::MODE
@@ -424,6 +467,9 @@ impl<N: RpnNumber> Session<N> {
                     self.push_value(n);
                     continue;
                 }
+            } else if let Some(value) = N::quoted(&t.text)? {
+                self.push_value(value);
+                continue;
             } else {
                 return Err(RpnError::new(
                     "RPN-100",
@@ -469,6 +515,85 @@ impl<N: RpnNumber> Session<N> {
                 "DEG" => self.angle = Angle::Deg,
                 "RAD" => self.angle = Angle::Rad,
                 "GRAD" => self.angle = Angle::Grad,
+                "RECT" if N::TYPED => self.polar = false,
+                "POLAR" if N::TYPED => self.polar = true,
+                "COMPLEX" | "RCOMPLX" | "PCOMPLX" if N::TYPED => {
+                    let polar = w == "PCOMPLX" || (w == "COMPLEX" && self.polar);
+                    if let Some((y, x)) = self.stack[0].complex_parts(self.angle, polar)? {
+                        self.apply_unary(y);
+                        self.push_value(x);
+                    } else {
+                        let value =
+                            N::from_complex(&self.stack[1], &self.stack[0], self.angle, polar)?;
+                        self.apply_binary(value, true);
+                    }
+                }
+                "NEWLIST" if N::TYPED => self.push_value(N::list_from(Vec::new())?),
+                "->LIST" | "\u{2192}LIST" if N::TYPED => {
+                    let count = self.stack[0].list_count().ok_or_else(|| {
+                        RpnError::new(
+                            "RPN-102",
+                            "Enter a list length from 0 to 3 in X for the four-level stack.",
+                        )
+                    })?;
+                    let items = self.stack[1..count + 1].iter().rev().cloned().collect();
+                    let list = N::list_from(items)?;
+                    self.apply_unary(list);
+                    for i in 1..4 {
+                        self.stack[i] = self.stack[(i + count).min(3)].clone();
+                    }
+                }
+                "LIST->" | "LIST\u{2192}" if N::TYPED => {
+                    let items = self.stack[0].list_items().ok_or_else(invalid)?.to_vec();
+                    if items.len() > 3 {
+                        return Err(RpnError::new(
+                            "RPN-104",
+                            "The four-level stack can unpack lists with at most three items.",
+                        ));
+                    }
+                    let count = N::parse_input(&items.len().to_string())?.ok_or_else(invalid)?;
+                    if let Some((first, rest)) = items.split_first() {
+                        self.apply_unary(first.clone());
+                        for item in rest {
+                            self.push_value(item.clone());
+                        }
+                        self.push_value(count);
+                    } else {
+                        self.apply_unary(count);
+                    }
+                }
+                "ALPHA" if N::TYPED => {
+                    let text = toks
+                        .get(i)
+                        .filter(|t| t.quoted)
+                        .ok_or_else(|| RpnError::new("RPN-101", "ALPHA needs text in quotes."))?;
+                    if text.text.len() > MAX_ALPHA {
+                        return Err(range());
+                    }
+                    if text.text.chars().any(char::is_control) {
+                        return Err(invalid());
+                    }
+                    self.alpha.clone_from(&text.text);
+                    i += 1;
+                }
+                "CLA" if N::TYPED => self.alpha.clear(),
+                "ASTO" if N::TYPED => {
+                    let name = Self::name_arg(&toks, &mut i, "ASTO")?;
+                    let first: String = self.alpha.chars().take(6).collect();
+                    self.store(name, N::quoted(&first)?.ok_or_else(invalid)?)?;
+                }
+                "ARCL" if N::TYPED => {
+                    let name = Self::name_arg(&toks, &mut i, "ARCL")?;
+                    let extra = self.render_value(&self.var(&name)?);
+                    if self.alpha.len() + extra.len() > MAX_ALPHA {
+                        return Err(range());
+                    }
+                    self.alpha.push_str(&extra);
+                }
+                "ALENG" if N::TYPED => {
+                    let length = self.alpha.chars().count().to_string();
+                    self.push_value(N::parse_input(&length)?.ok_or_else(invalid)?);
+                }
                 "ALL" => self.disp = Disp::All,
                 "FIX" => self.disp = Disp::Fix(Self::digits_arg(&toks, &mut i, "FIX")?),
                 "SCI" => self.disp = Disp::Sci(Self::digits_arg(&toks, &mut i, "SCI")?),
