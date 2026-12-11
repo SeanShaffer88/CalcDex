@@ -408,6 +408,7 @@ fn run_calculation_record(
     Ok((nums, out))
 }
 
+#[allow(clippy::too_many_arguments)] // Keep the existing explicit replay options at the CLI boundary.
 fn cli_reopen(
     path: &str,
     calcs: &[Calc],
@@ -3007,6 +3008,7 @@ fn cli_after_run(
 /// format adds its one annotation line (#1/#2/#3/#37); `--spec`
 /// verdicts follow (#10). The log always stores the plain,
 /// full-precision text.
+#[allow(clippy::too_many_arguments)] // Shared CLI output assembly keeps its existing call sites.
 fn cli_print(
     calc: &Calc,
     nums: &[f64],
@@ -6143,7 +6145,12 @@ impl App {
             } else {
                 footer
             };
-            ui.label(egui::RichText::new(footer).monospace().color(TEXT).size(13.0));
+            ui.label(
+                egui::RichText::new(footer)
+                    .monospace()
+                    .color(TEXT)
+                    .size(13.0),
+            );
         }
         self.plot_ui(ui);
         self.vary_ui(ui);
@@ -6370,7 +6377,7 @@ impl App {
                     .font(egui::TextStyle::Monospace)
                     .desired_width(70.0),
             )
-                .on_hover_text("The left edge of the plot (the smallest x shown)");
+            .on_hover_text("The left edge of the plot (the smallest x shown)");
             ui.label(egui::RichText::new("to").color(TEXT).size(12.0));
             ui.add(
                 egui::TextEdit::singleline(&mut self.plot_to)
@@ -7020,15 +7027,43 @@ impl App {
         // Precision belongs to the answer it changes, not to the global
         // navigation header. It is shown beside the result after a run.
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("FORMAT:").color(self.hint_col()).size(11.5));
+            ui.label(
+                egui::RichText::new("FORMAT:")
+                    .color(self.hint_col())
+                    .size(11.5),
+            );
             let mut mode_pick: Option<DisplayMode> = None;
             for (mode, label, tip) in [
-                (DisplayMode::Off, "Off", "Show full precision (the stored result is never rounded)"),
-                (DisplayMode::SigFigs, "Sig figs", "Show this result's headline rounded to a number of significant figures"),
-                (DisplayMode::Decimals, "Decimals", "Show this result's headline rounded to a number of decimal places"),
-                (DisplayMode::Engineering, "Engineer", "Show this result's headline in engineering notation with SI prefixes"),
-                (DisplayMode::Auto, "Auto", "Infer significant figures from the numbers you typed for this result"),
-                (DisplayMode::Exact, "Exact", "Show the exact form where one exists, such as a fraction or pi geometry"),
+                (
+                    DisplayMode::Off,
+                    "Off",
+                    "Show full precision (the stored result is never rounded)",
+                ),
+                (
+                    DisplayMode::SigFigs,
+                    "Sig figs",
+                    "Show this result's headline rounded to a number of significant figures",
+                ),
+                (
+                    DisplayMode::Decimals,
+                    "Decimals",
+                    "Show this result's headline rounded to a number of decimal places",
+                ),
+                (
+                    DisplayMode::Engineering,
+                    "Engineer",
+                    "Show this result's headline in engineering notation with SI prefixes",
+                ),
+                (
+                    DisplayMode::Auto,
+                    "Auto",
+                    "Infer significant figures from the numbers you typed for this result",
+                ),
+                (
+                    DisplayMode::Exact,
+                    "Exact",
+                    "Show the exact form where one exists, such as a fraction or pi geometry",
+                ),
             ] {
                 if tip_sel(
                     ui,
@@ -7057,7 +7092,8 @@ impl App {
                     .selected_text(format!("{n_usize}"))
                     .width(52.0)
                     .show_ui(ui, |ui| {
-                        let range: &[usize] = if self.settings.display.mode == DisplayMode::SigFigs {
+                        let range: &[usize] = if self.settings.display.mode == DisplayMode::SigFigs
+                        {
                             &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
                         } else {
                             &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]

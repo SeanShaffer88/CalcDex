@@ -457,7 +457,7 @@ fn refused_restore_keeps_current_log_and_reports_bad_backup() {
         "Area: 12.56".into(),
         "2".into(),
     );
-    save_history_to(&path, &[current.clone()]).unwrap();
+    save_history_to(&path, std::slice::from_ref(&current)).unwrap();
 
     // A missing backup must not turn a live log into an empty one.
     let error = restore_history_backup_at(&path).unwrap_err();
