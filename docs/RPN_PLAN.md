@@ -1,7 +1,7 @@
 # RPN / Programmable Mode — Architecture & UX Plan
 
 Status: P1 is in the 0.10.6 release. The development branch adds
-P2 decimal and the P3 typed stack. P4–P13 are open; no full
+P2 decimal, the P3 typed stack, and P4 matrices. P5–P13 are open; no full
 HP-42S or Plus42 compatibility claim is made.
 Decision: scope (b) — an HP-42S-compatible RPN/programmable mode
 inside CalcDex, then the Plus42-style extras. Recorded in DECISIONS.md.
@@ -104,6 +104,33 @@ and `PRGM` lines are part of P5.
 
 Clean-room behavior sources: the published [HP-42S Owner’s Manual](https://literature.hpcalc.org/items/929),
 chapter 6, and the [public Free42 feature documentation](https://thomasokken.com/free42/).
+
+### Matrices (P4)
+
+Use `--typed` with either number engine. The four-level stack uses
+the following command inputs:
+
+| Command | Stack inputs, oldest first |
+|---|---|
+| `NEWMAT` | Row count, column count |
+| `GETMI name` | Row, column. Pushes the stored cell. |
+| `PUTMI name` | Row, column, real or complex value. Changes the named matrix without popping arguments. |
+| `MSWAPROW name` | First row, second row |
+| `MSCALEROW name` | Row, multiplier |
+| `MADDROW name` | Source row, destination row, multiplier |
+| `TRANS`, `DET`, `INVRT` | Matrix in X |
+| `MSOLVE` | Coefficient matrix, right-hand-side matrix |
+
+Rows and columns start at 1. Matrices have up to 8 rows and 8 columns.
+Arithmetic supports same-size addition/subtraction, matrix multiplication,
+and scalar multiplication/division. A singular matrix has no inverse or
+unique solution. The solver also refuses a pivot too small relative
+to the input to report a reliable answer.
+
+`--json` includes dimensions and exact scalar entries in row order.
+Typed schema 2 can read typed schema 1. Older numeric state files stay
+unchanged. Named matrices and row commands are covered by the real CLI;
+no matrix editor window or compatibility with every source command is claimed.
 
 ## Numbers
 - Phase 1: `Num` wraps f64 (Free42 "Binary" equivalent). Documented

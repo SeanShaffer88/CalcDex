@@ -15,6 +15,16 @@
   against the actual executable. Include the subnormal boundary and
   preserve the sign when reducing a small negative degree angle.
 
+### RPN typed stack
+
+- [PR #34](https://github.com/SeanShaffer88/CalcDex/pull/34) merged as
+  `1d09122`. Keep real and imaginary parts in the selected number
+  engine. The HP-42S three-vector example tests both number modes.
+- The saved typed format uses length-delimited values rather than
+  splitting at punctuation in a list or text value. Keep the unrounded
+  JSON values separate from display text. Bound list depth, encoded
+  value size, and state file reads before processing them.
+
 ## 0.10.6
 
 ### Keyboard focus and History
