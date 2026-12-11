@@ -2,7 +2,7 @@
 ; The release workflow passes /DAppVersion=<version>; the
 ; default below is the current version for hand builds.
 !ifndef AppVersion
-  !define AppVersion "0.10.5"
+  !define AppVersion "0.10.6"
 !endif
 Unicode true
 Name "CalcDex"

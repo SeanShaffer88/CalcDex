@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## [0.10.6] - 2026-12-11
 
-- Press Enter in Search to open a calculator and go to its first input.
-- Press Enter in a number or date field to calculate. Pressing Enter in
-  History does not change your result or save another calculation.
+- Press Enter in Search to open the calculator with its first input ready.
+- Press Enter in a number or date field to calculate.
+- Press Enter in History without changing the result or saving a new
+  calculation.
 
 ## [0.10.5] - 2026-12-10
 

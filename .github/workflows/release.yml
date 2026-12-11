@@ -52,6 +52,19 @@ jobs:
         run: cargo test --locked
       - name: Build release
         run: cargo build --release --locked
+      - name: Prepare release notes
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.ver }}
+        run: |
+          $version = [regex]::Escape($env:RELEASE_VERSION)
+          $notes = [regex]::Match(
+            (Get-Content -LiteralPath CHANGELOG.md -Raw),
+            "(?ms)^## \[$version\][^\r\n]*\r?\n(?<body>.*?)(?=^## |\z)"
+          ).Groups['body'].Value.Trim()
+          if (-not $notes) { throw "No changelog entry for $env:RELEASE_VERSION" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Set-Content -LiteralPath dist/release-notes.md -Value $notes -Encoding utf8
       - name: Package installer (NSIS)
         shell: pwsh
         run: |
@@ -104,11 +117,11 @@ jobs:
           }
           $lines | Set-Content "dist/SHA256SUMS.txt" -Encoding ascii
           Get-Content "dist/SHA256SUMS.txt"
-      - name: Upload rehearsal artifacts
-        if: ${{ steps.meta.outputs.rehearsal == 'true' }}
+      - name: Save verified package files
         uses: actions/upload-artifact@v4
         with:
-          name: calcdex-${{ steps.meta.outputs.tag }}-rehearsal
+          name: calcdex-${{ steps.meta.outputs.tag }}-${{ steps.meta.outputs.rehearsal == 'true' && 'rehearsal' || 'packages' }}
+          if-no-files-found: error
           path: |
             dist/CalcDex-${{ steps.meta.outputs.tag }}-x64-Setup.exe
             dist/CalcDexPortable_${{ steps.meta.outputs.ver }}.paf.exe
@@ -118,6 +131,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          body_path: dist/release-notes.md
+          fail_on_unmatched_files: true
           files: |
             dist/CalcDex-${{ steps.meta.outputs.tag }}-x64-Setup.exe
             dist/CalcDexPortable_${{ steps.meta.outputs.ver }}.paf.exe
