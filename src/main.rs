@@ -408,6 +408,7 @@ fn run_calculation_record(
     Ok((nums, out))
 }
 
+#[allow(clippy::too_many_arguments)] // Keep the existing explicit replay options at the CLI boundary.
 fn cli_reopen(
     path: &str,
     calcs: &[Calc],
@@ -3007,6 +3008,7 @@ fn cli_after_run(
 /// format adds its one annotation line (#1/#2/#3/#37); `--spec`
 /// verdicts follow (#10). The log always stores the plain,
 /// full-precision text.
+#[allow(clippy::too_many_arguments)] // Shared CLI output assembly keeps its existing call sites.
 fn cli_print(
     calc: &Calc,
     nums: &[f64],
@@ -4449,11 +4451,16 @@ fn history_ui(
     let filter = view.filter();
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Search:").color(TEXT).size(12.5));
-        ui.add(egui::TextEdit::singleline(&mut view.search).desired_width(170.0))
-            .on_hover_text(
-                "Show only entries whose name, inputs, result, tag or note contain this text",
-            );
+        let label = ui.label(egui::RichText::new("Search:").color(TEXT).size(12.5));
+        ui.add(
+            egui::TextEdit::singleline(&mut view.search)
+                .hint_text("Filter history")
+                .desired_width(170.0),
+        )
+        .labelled_by(label.id)
+        .on_hover_text(
+            "Show only entries whose name, inputs, result, tag or note contain this text",
+        );
     });
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new("Calc:").color(TEXT).size(12.5));
@@ -4704,6 +4711,22 @@ fn tip_btn(ui: &mut egui::Ui, text: egui::RichText, tooltip: &str) -> egui::Resp
     ui.add(egui::Button::new(text)).on_hover_text(tooltip)
 }
 
+/// A single-line text field releases focus when Enter submits it.
+/// Do not send the same key to another part of the window.
+fn entered_field(response: &egui::Response) -> bool {
+    response.lost_focus()
+        && response
+            .ctx
+            .input(|input| input.key_pressed(egui::Key::Enter))
+}
+
+fn focus_first_input(response: &egui::Response, focus: bool) {
+    if focus {
+        response.request_focus();
+        response.scroll_to_me(Some(egui::Align::Center));
+    }
+}
+
 /// A fixed-size button with a mandatory tooltip.
 fn tip_btn_sized(
     ui: &mut egui::Ui,
@@ -4911,6 +4934,12 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.workspace_ui(ctx);
+    }
+}
+
+impl App {
+    fn workspace_ui(&mut self, ctx: &egui::Context) {
         // v0.9.0: track the window geometry (outer position +
         // inner size) for the on_exit save above.
         let rect = ctx.input(|i| {
@@ -5013,24 +5042,6 @@ impl eframe::App for App {
                 "Input CSV filled from the dropped file — pick the calculator, check the output path, then RUN BATCH."
                     .to_string();
         }
-        // Enter in the existing Ctrl+K search opens the top ranked
-        // match. Only an empty search falls through to Calculate for
-        // the selected calculator, so a search never silently runs a
-        // different calculator.
-        let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter));
-        if enter_pressed && !self.search.trim().is_empty() {
-            if let Some(idx) = search_ranked(&self.calcs, &self.search).first().copied() {
-                self.select(idx);
-                self.focus_search = false;
-            }
-        }
-        let enter_calc = enter_pressed
-            && self.search.trim().is_empty()
-            && self
-                .selected
-                .map(|idx| !self.calcs[idx].list && self.calcs[idx].text_run.is_none())
-                .unwrap_or(false);
-
         // Judged on the physical width (layout points x zoom), so the
         // history rail that fits at normal size still fits — and is
         // still shown — in projection mode (field report, 2026-11-02).
@@ -5155,22 +5166,7 @@ impl eframe::App for App {
         // keeps a workable share of the zoomed (logically smaller)
         // window and all three panes stay on screen together.
         let proj = self.settings.projection;
-        let search_preview = search_ranked(&self.calcs, &self.search).first().map(|idx| {
-            let calc = &self.calcs[*idx];
-            let inputs = if calc.text_run.is_some() {
-                "expression text".to_string()
-            } else if calc.inputs.is_empty() {
-                "none".to_string()
-            } else {
-                calc.inputs.join(", ")
-            };
-            let sample = if calc.text_run.is_some() {
-                calc.example_text.to_string()
-            } else {
-                display_tokens(calc, calc.example).join(", ")
-            };
-            (calc.name, calc.desc, inputs, sample)
-        });
+        let mut search_pick = None;
         egui::SidePanel::left("modes")
             .resizable(true)
             .default_width(if proj { 150.0 } else { 178.0 })
@@ -5183,6 +5179,7 @@ impl eframe::App for App {
                         .size(12.0),
                 );
                 let search_w = (ui.available_width() - 58.0).max(80.0);
+                let mut submit_search = false;
                 ui.horizontal(|ui| {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.search)
@@ -5196,6 +5193,7 @@ impl eframe::App for App {
                         resp.request_focus();
                         self.focus_search = false;
                     }
+                    submit_search = entered_field(&resp);
                     if tip_btn(
                         ui,
                         egui::RichText::new("Clear"),
@@ -5207,7 +5205,23 @@ impl eframe::App for App {
                     }
                 });
                 if !self.search.trim().is_empty() {
-                    if let Some((name, desc, inputs, sample)) = &search_preview {
+                    if let Some(&idx) = search_ranked(&self.calcs, &self.search).first() {
+                        let calc = &self.calcs[idx];
+                        if submit_search {
+                            search_pick = Some(idx);
+                        }
+                        let inputs = if calc.text_run.is_some() {
+                            "expression text".to_string()
+                        } else if calc.inputs.is_empty() {
+                            "none".to_string()
+                        } else {
+                            calc.inputs.join(", ")
+                        };
+                        let sample = if calc.text_run.is_some() {
+                            calc.example_text.to_string()
+                        } else {
+                            display_tokens(calc, calc.example).join(", ")
+                        };
                         ui.separator();
                         ui.label(
                             egui::RichText::new("TOP MATCH — press Enter to open")
@@ -5215,8 +5229,8 @@ impl eframe::App for App {
                                 .strong()
                                 .size(11.5),
                         );
-                        ui.label(egui::RichText::new(*name).color(TEXT).strong());
-                        ui.label(egui::RichText::new(*desc).color(TEXT).size(11.0));
+                        ui.label(egui::RichText::new(calc.name).color(TEXT).strong());
+                        ui.label(egui::RichText::new(calc.desc).color(TEXT).size(11.0));
                         ui.label(
                             egui::RichText::new(format!("Inputs: {inputs}"))
                                 .color(TEXT)
@@ -5315,6 +5329,16 @@ impl eframe::App for App {
                     .size(11.5),
                 );
             });
+
+        if let Some(idx) = search_pick {
+            self.select(idx);
+            self.show_help = false;
+            self.show_batch = false;
+            self.show_practice = false;
+            self.show_sets = false;
+            self.show_constants = false;
+            self.show_materials = false;
+        }
 
         // ---- History rail (right; wide windows only) ----
         if self.show_log && wide {
@@ -5446,7 +5470,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical()
                 .id_salt("detail-scroll")
                 .show(ui, |ui| {
-                    self.centre_ui(ui, enter_calc);
+                    self.centre_ui(ui, search_pick.is_some());
                 });
         });
 
@@ -5572,7 +5596,7 @@ fn nice_step(want: f64) -> f64 {
 impl App {
     /// The centre column: calculator chip strip, title + description,
     /// display, form, Calculate, steps footer, VARY section.
-    fn centre_ui(&mut self, ui: &mut egui::Ui, enter_calc: bool) {
+    fn centre_ui(&mut self, ui: &mut egui::Ui, focus_input: bool) {
         // ---- Calculator strip for the active mode ----
         ui.label(
             egui::RichText::new(format!("CALCULATORS — {}", self.category.to_uppercase()))
@@ -5893,6 +5917,7 @@ impl App {
         let avail = ui.available_width();
         let label_w = (avail * 0.38).clamp(130.0, 300.0);
         let field_w = (avail - label_w - 16.0).clamp(150.0, 480.0);
+        let mut calculate = false;
         if is_list || is_text {
             ui.label(
                 egui::RichText::new(if is_text {
@@ -5909,6 +5934,7 @@ impl App {
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
+            focus_first_input(&resp, focus_input);
             let _ = resp.on_hover_text(if is_text {
                 "Type the expression here — e.g. 2*(3+4)^2 or sqrt(2)/2 — then press CALCULATE"
             } else {
@@ -5965,6 +5991,8 @@ impl App {
                                 .hint_text("MM/DD/YYYY")
                                 .desired_width(170.0),
                         );
+                        calculate |= entered_field(&resp);
+                        focus_first_input(&resp, focus_input && i == 0);
                         let _ = resp.on_hover_text(
                             "Type the date as MM/DD/YYYY (the Today? button fills in today)",
                         );
@@ -6000,6 +6028,8 @@ impl App {
                                 .font(egui::TextStyle::Monospace)
                                 .desired_width(field_w),
                         );
+                        calculate |= entered_field(&resp);
+                        focus_first_input(&resp, focus_input && i == 0);
                         let _ =
                             resp.on_hover_text(format!("Type a value for {}", inputs_labels[i]));
                     });
@@ -6016,22 +6046,21 @@ impl App {
             }
         }
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if tip_btn_sized(
+        ui.horizontal_wrapped(|ui| {
+            calculate |= tip_btn_sized(
                 ui,
                 egui::vec2(180.0, 36.0),
                 egui::RichText::new("CALCULATE").color(GREEN).strong(),
-                "Run the calculation with the values above (or press Enter)",
+                "Run the calculation with the values above",
             )
-            .clicked()
-            {
-                self.calculate();
+            .clicked();
+            if !is_list && !is_text {
+                ui.label(
+                    egui::RichText::new("Enter in an input to calculate.")
+                        .color(self.hint_col())
+                        .size(11.5),
+                );
             }
-            ui.label(
-                egui::RichText::new("Enter = Calculate")
-                    .color(self.hint_col())
-                    .size(11.5),
-            );
             if tip_btn(
                 ui,
                 egui::RichText::new("TRY AN EXAMPLE").color(TEXT),
@@ -6052,7 +6081,7 @@ impl App {
             }
         });
 
-        if enter_calc {
+        if calculate {
             self.calculate();
         }
 
@@ -6116,7 +6145,12 @@ impl App {
             } else {
                 footer
             };
-            ui.label(egui::RichText::new(footer).monospace().color(TEXT).size(13.0));
+            ui.label(
+                egui::RichText::new(footer)
+                    .monospace()
+                    .color(TEXT)
+                    .size(13.0),
+            );
         }
         self.plot_ui(ui);
         self.vary_ui(ui);
@@ -6343,7 +6377,7 @@ impl App {
                     .font(egui::TextStyle::Monospace)
                     .desired_width(70.0),
             )
-                .on_hover_text("The left edge of the plot (the smallest x shown)");
+            .on_hover_text("The left edge of the plot (the smallest x shown)");
             ui.label(egui::RichText::new("to").color(TEXT).size(12.0));
             ui.add(
                 egui::TextEdit::singleline(&mut self.plot_to)
@@ -6993,15 +7027,43 @@ impl App {
         // Precision belongs to the answer it changes, not to the global
         // navigation header. It is shown beside the result after a run.
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("FORMAT:").color(self.hint_col()).size(11.5));
+            ui.label(
+                egui::RichText::new("FORMAT:")
+                    .color(self.hint_col())
+                    .size(11.5),
+            );
             let mut mode_pick: Option<DisplayMode> = None;
             for (mode, label, tip) in [
-                (DisplayMode::Off, "Off", "Show full precision (the stored result is never rounded)"),
-                (DisplayMode::SigFigs, "Sig figs", "Show this result's headline rounded to a number of significant figures"),
-                (DisplayMode::Decimals, "Decimals", "Show this result's headline rounded to a number of decimal places"),
-                (DisplayMode::Engineering, "Engineer", "Show this result's headline in engineering notation with SI prefixes"),
-                (DisplayMode::Auto, "Auto", "Infer significant figures from the numbers you typed for this result"),
-                (DisplayMode::Exact, "Exact", "Show the exact form where one exists, such as a fraction or pi geometry"),
+                (
+                    DisplayMode::Off,
+                    "Off",
+                    "Show full precision (the stored result is never rounded)",
+                ),
+                (
+                    DisplayMode::SigFigs,
+                    "Sig figs",
+                    "Show this result's headline rounded to a number of significant figures",
+                ),
+                (
+                    DisplayMode::Decimals,
+                    "Decimals",
+                    "Show this result's headline rounded to a number of decimal places",
+                ),
+                (
+                    DisplayMode::Engineering,
+                    "Engineer",
+                    "Show this result's headline in engineering notation with SI prefixes",
+                ),
+                (
+                    DisplayMode::Auto,
+                    "Auto",
+                    "Infer significant figures from the numbers you typed for this result",
+                ),
+                (
+                    DisplayMode::Exact,
+                    "Exact",
+                    "Show the exact form where one exists, such as a fraction or pi geometry",
+                ),
             ] {
                 if tip_sel(
                     ui,
@@ -7030,7 +7092,8 @@ impl App {
                     .selected_text(format!("{n_usize}"))
                     .width(52.0)
                     .show_ui(ui, |ui| {
-                        let range: &[usize] = if self.settings.display.mode == DisplayMode::SigFigs {
+                        let range: &[usize] = if self.settings.display.mode == DisplayMode::SigFigs
+                        {
                             &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
                         } else {
                             &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
@@ -8418,79 +8481,205 @@ impl App {
 #[cfg(test)]
 mod gui_acceptance {
     use super::*;
+    use egui::accesskit::{Action, ActionRequest, NodeId, TreeUpdate};
+    use egui::{Event, Key, Modifiers};
 
-    /// Headless egui acceptance for the same minimum-size/projection path
-    /// used by the optional native Windows script. `centre_ui(..., true)`
-    /// is the UI's already-decided Enter key path: it must calculate while
-    /// the result, form and primary layout are rendered at once.
+    fn key(key: Key, modifiers: Modifiers) -> [Event; 2] {
+        [true, false].map(|pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+    }
+
+    fn action(action: Action, target: NodeId) -> Event {
+        Event::AccessKitActionRequest(ActionRequest {
+            action,
+            target,
+            data: None,
+        })
+    }
+
+    fn frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        modifiers: Modifiers,
+        events: impl IntoIterator<Item = Event>,
+    ) -> TreeUpdate {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(760.0, 520.0) / ctx.zoom_factor(),
+            )),
+            modifiers,
+            events: events.into_iter().collect(),
+            ..Default::default()
+        };
+        ctx.run(raw, |ctx| app.workspace_ui(ctx))
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree for the rendered frame")
+    }
+
+    /// Exercise real key handling through the full workspace, with a
+    /// 760-by-520 client at 1.5x. This needs no native desktop or GPU.
     #[test]
     fn minimum_projection_workspace_calculates_from_keyboard_path() {
-        let data = std::env::temp_dir().join(format!("calcdex-gui-unit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
-        std::fs::create_dir_all(&data).expect("create isolated GUI test data");
-        std::env::set_var("CALCDEX_DATA_DIR", &data);
+        struct TestData {
+            path: std::path::PathBuf,
+            previous: Option<std::ffi::OsString>,
+        }
+        impl Drop for TestData {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.path);
+                if let Some(previous) = &self.previous {
+                    std::env::set_var("CALCDEX_DATA_DIR", previous);
+                } else {
+                    std::env::remove_var("CALCDEX_DATA_DIR");
+                }
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "calcdex-gui-unit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock is after the Unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).expect("create isolated GUI test data");
+        let data = TestData {
+            path,
+            previous: std::env::var_os("CALCDEX_DATA_DIR"),
+        };
+        std::env::set_var("CALCDEX_DATA_DIR", &data.path);
 
         let mut app = App::new();
         assert!(!app.show_log, "History must not be the launch view");
-        assert!(app.selected.is_some(), "a calculator must be visible on launch");
-        let circle = app
-            .calcs
-            .iter()
-            .position(|calc| calc.id == "circle")
-            .expect("circle calculator is registered");
-        app.select(circle);
+        assert!(
+            app.selected.is_some(),
+            "a calculator must be visible on launch"
+        );
         app.settings.projection = true;
 
         let ctx = egui::Context::default();
-        apply_projection(&ctx, true);
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                egui::vec2(760.0, 520.0),
-            )),
-            events: vec![egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: Some(egui::Key::Enter),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        };
-        let _ = ctx.run(raw, |ctx| {
-            let enter_calc = ctx.input(|input| input.key_pressed(egui::Key::Enter));
-            assert!(enter_calc, "the acceptance frame must contain an Enter key");
-            egui::CentralPanel::default().show(ctx, |ui| {
-                app.centre_ui(ui, enter_calc);
-            });
-        });
+        configure_style(&ctx);
+        configure_fonts(&ctx);
+        ctx.enable_accesskit();
+        // The zoom request takes effect at the next frame boundary.
+        frame(&mut app, &ctx, Modifiers::NONE, []);
+        frame(&mut app, &ctx, Modifiers::NONE, []);
+        assert_eq!(ctx.zoom_factor(), 1.5);
+
+        frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            key(Key::F1, Modifiers::NONE),
+        );
+        assert!(app.show_help);
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        frame(&mut app, &ctx, ctrl, key(Key::K, ctrl));
+        frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            [Event::Text("circle".into())],
+        );
+        frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            key(Key::Enter, Modifiers::NONE),
+        );
+        assert_eq!(
+            app.calcs[app.selected.expect("Search selected a match")].id,
+            "circle"
+        );
         assert!(
-            app.output.contains("Area"),
-            "Enter's calculation path did not produce the Circle result: {}",
+            !app.show_help,
+            "Search must return to the selected calculator"
+        );
+
+        // The search filter stays visible; the next input belongs to Radius.
+        assert_eq!(app.search, "circle");
+        frame(&mut app, &ctx, ctrl, key(Key::A, ctrl));
+        frame(&mut app, &ctx, Modifiers::NONE, [Event::Text("5".into())]);
+        frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            key(Key::Enter, Modifiers::NONE),
+        );
+        assert!(
+            app.output.contains("78.539816"),
+            "Enter did not calculate the area for radius 5: {}",
             app.output
         );
+        assert_eq!(app.inputs[0], "5");
+        let history = data.path.join("history.txt");
+        let saved = std::fs::read(&history).expect("the keyboard run was saved");
+        assert_eq!(app.log_entries.len(), 1);
 
-        // egui applies a zoom request at the next frame boundary. Render
-        // one more frame to verify that the minimum physical window is now
-        // using the configured 1.5x Projection scale.
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(760.0, 520.0),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    app.centre_ui(ui, false);
-                });
-            },
+        // Without a calculator search filter, an unrelated Enter used to
+        // run the selected calculator and write a second history entry.
+        frame(&mut app, &ctx, ctrl, key(Key::K, ctrl));
+        frame(&mut app, &ctx, ctrl, key(Key::A, ctrl));
+        frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            key(Key::Backspace, Modifiers::NONE),
         );
-        assert_eq!(ctx.zoom_factor(), 1.5);
-        assert!(data.join("history.txt").exists());
+        assert!(app.search.is_empty());
 
-        let _ = std::fs::remove_dir_all(&data);
-        std::env::remove_var("CALCDEX_DATA_DIR");
+        let tree = frame(&mut app, &ctx, Modifiers::NONE, []);
+        let &(log_button, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("LOG (1)"))
+            .expect("the actual History toggle is available");
+        let tree = frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            [action(Action::Click, log_button)],
+        );
+        assert!(app.show_log);
+        let &(history_search, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.placeholder() == Some("Filter history"))
+            .expect("the narrow History window has a labelled search field");
+        frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            [action(Action::Focus, history_search)],
+        );
+        frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            [Event::Text("area".into())],
+        );
+        assert_eq!(app.log_view.search, "area");
+        frame(
+            &mut app,
+            &ctx,
+            Modifiers::NONE,
+            key(Key::Enter, Modifiers::NONE),
+        );
+        assert!(
+            app.output.contains("78.539816"),
+            "History must not change the calculator result on Enter"
+        );
+        assert_eq!(
+            std::fs::read(history).expect("history remained readable"),
+            saved,
+            "working in History must not save a new calculation"
+        );
     }
 }

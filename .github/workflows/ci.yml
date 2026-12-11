@@ -26,18 +26,20 @@ jobs:
           if ($tier -ne "t3") {
             throw ".project-tier declares '$tier' but this repo is classified t3 in AGENTS.md"
           }
-      - name: Gate
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Run tests
+        id: tests
+        run: cargo test --locked
       # The 2026-12-10 failed run and the release run used the same
       # commit but only the former failed inside the Windows migration
       # cleanup seam. Keep a failure-only, uncaptured rerun here until
       # the exact filesystem error is recorded; do not call a green
       # rerun proof that the race is fixed.
       - name: Capture Windows migration cleanup error
-        if: failure()
+        if: failure() && steps.tests.outcome == 'failure'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -47,7 +49,7 @@ jobs:
           Write-Host "cargo test exit code: $LASTEXITCODE"
           Write-Host "=== end Windows migration cleanup diagnostic ==="
       - name: Capture GUI acceptance diagnostic
-        if: failure()
+        if: failure() && steps.tests.outcome == 'failure'
         continue-on-error: true
         shell: pwsh
         run: |

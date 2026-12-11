@@ -355,7 +355,7 @@ thread_local! {
     /// full-precision copy of its output. Normal screen, log and export
     /// formatting remains unchanged; the second render lets the checker
     /// recover the f64 values before display rounding is applied.
-    static RAW_CALCULATION_OUTPUT: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static RAW_CALCULATION_OUTPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Run a calculator-rendering closure with display helpers switched to

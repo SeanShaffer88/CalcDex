@@ -173,19 +173,14 @@ fn resolve_with(
         let portable_old = [
             Some(exe.clone()),
             exe.parent().map(Path::to_path_buf),
-            exe.parent()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf),
+            exe.parent().and_then(Path::parent).map(Path::to_path_buf),
         ]
         .into_iter()
         .flatten()
         .find(|candidate| candidate != &data && known_entries(candidate));
-        if let Some(old) = portable_old.or_else(|| {
-            legacy
-                .as_ref()
-                .filter(|old| known_entries(old))
-                .cloned()
-        }) {
+        if let Some(old) =
+            portable_old.or_else(|| legacy.as_ref().filter(|old| known_entries(old)).cloned())
+        {
             return match migrate(exe, &old, &data, boundary) {
                 Ok(()) => selected(data),
                 Err(error) => DataResolution {
@@ -732,8 +727,14 @@ mod migration_tests {
             fs::read(result.directory.join("history.txt")).unwrap(),
             b"old portable history"
         );
-        assert_eq!(fs::read(f.exe.join("settings.txt")).unwrap(), b"old portable settings");
-        assert_eq!(fs::read(f.exe.join("history.txt")).unwrap(), b"old portable history");
+        assert_eq!(
+            fs::read(f.exe.join("settings.txt")).unwrap(),
+            b"old portable settings"
+        );
+        assert_eq!(
+            fs::read(f.exe.join("history.txt")).unwrap(),
+            b"old portable history"
+        );
         f.originals();
     }
 
@@ -741,7 +742,11 @@ mod migration_tests {
     fn portableapps_data_migration_is_copy_only_and_upgrade_safe() {
         let f = Fixture::new();
         let old_zip = f.root.join("old-zip");
-        let data = f.root.join("PortableApps").join("CalcDexPortable").join("Data");
+        let data = f
+            .root
+            .join("PortableApps")
+            .join("CalcDexPortable")
+            .join("Data");
         fs::create_dir_all(&old_zip).unwrap();
         fs::write(old_zip.join("settings.txt"), b"old settings").unwrap();
         fs::write(old_zip.join("history.txt"), b"old history").unwrap();
@@ -749,10 +754,19 @@ mod migration_tests {
         let first = migrate_into_override(&old_zip, &data);
         assert_eq!(first.directory, data);
         assert!(first.warning.is_none());
-        assert_eq!(fs::read(data.join("settings.txt")).unwrap(), b"old settings");
+        assert_eq!(
+            fs::read(data.join("settings.txt")).unwrap(),
+            b"old settings"
+        );
         assert_eq!(fs::read(data.join("history.txt")).unwrap(), b"old history");
-        assert_eq!(fs::read(old_zip.join("settings.txt")).unwrap(), b"old settings");
-        assert_eq!(fs::read(old_zip.join("history.txt")).unwrap(), b"old history");
+        assert_eq!(
+            fs::read(old_zip.join("settings.txt")).unwrap(),
+            b"old settings"
+        );
+        assert_eq!(
+            fs::read(old_zip.join("history.txt")).unwrap(),
+            b"old history"
+        );
 
         // A later PortableApps upgrade leaves Data in place. A newer Data
         // record wins and is not overwritten by the old ZIP source.
@@ -763,8 +777,14 @@ mod migration_tests {
             fs::read(data.join("history.txt")).unwrap(),
             b"new history after upgrade"
         );
-        assert_eq!(fs::read(data.join("settings.txt")).unwrap(), b"old settings");
-        assert_eq!(fs::read(old_zip.join("history.txt")).unwrap(), b"old history");
+        assert_eq!(
+            fs::read(data.join("settings.txt")).unwrap(),
+            b"old settings"
+        );
+        assert_eq!(
+            fs::read(old_zip.join("history.txt")).unwrap(),
+            b"old history"
+        );
     }
 
     #[test]
