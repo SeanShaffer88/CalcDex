@@ -1,8 +1,8 @@
 # RPN / Programmable Mode — Architecture & UX Plan
 
-Status: P1 done (RPN core + `rpn` CLI, f64 numbers). P2–P13 not
-started. Progress: 1 of 13 phases (~8%, rough, phases differ a lot
-in size). No ETA: P4–P6 and P10–P12 are the big ones.
+Status: P1 is in the 0.10.6 release. P2 is implemented on the
+development branch. P3–P13 are open; no full HP-42S or Plus42
+compatibility claim is made.
 Decision: scope (b) — an HP-42S-compatible RPN/programmable mode
 inside CalcDex, then the Plus42-style extras. Recorded in DECISIONS.md.
 
@@ -65,42 +65,50 @@ and CLI share one dispatch (AGENTS.md invariant).
 ```
 CalcDex rpn "2 3 + 4 *"            one-shot, prints X (and stack with --stack)
 CalcDex rpn --state NAME ...       use/save a named state
-CalcDex rpn --run prog.txt         load a listing and XEQ it
-CalcDex rpn --listing prog.txt     print/validate a listing
+CalcDex rpn --number-mode decimal "0.1 0.2 + ALL"
 CalcDex rpn --json ...             machine-readable result
 ```
+Binary is the default. Named decimal states use `rpn-NAME.decimal.txt`,
+so a binary state with the same name stays readable by older CalcDex.
+`ALL` shows up to 34 significant digits in decimal mode. Program
+listing input, export, and execution below are planned for P5; they
+are not available yet.
+
 Input tokens: numbers (incl. `1.5e-3`), HP-42S mnemonics (`ENTER`,
-`STO 01`, `RCL "A"`, `XEQ "NAME"`), and `PRGM` lines.
+`STO 01`, `RCL "A"`). Program tokens such as `XEQ "NAME"`
+and `PRGM` lines are part of P5.
 
 ## Numbers
 - Phase 1: `Num` wraps f64 (Free42 "Binary" equivalent). Documented
   difference: 0.1 inexact.
-- Phase 2: `Num` becomes a 34-digit decimal (IEEE 754-2008
-  decimal128 semantics: 34 digits, exponent ±6144), pure Rust,
-  no C dependency. Transcendentals are implemented with guard
-  digits and verified against high-precision reference vectors.
-  A runtime/setting switch keeps both modes, as Free42 does.
-- Risk: correct rounding of sin/exp/ln at 34 digits is the hardest
-  single item; if it slips, decimal mode ships with arithmetic,
-  sqrt and powers exact and transcendentals documented as
-  ≤ 1 ulp-ish with measured error, never claimed correctly rounded.
+- P2: the same stack machine can use pure-Rust, finite 34-digit
+  decimal numbers. It uses round-to-nearest with ties to even for
+  numerical results, supports a largest leading exponent of 6144,
+  and rounds below the smallest nonzero magnitude of 1E-6176.
+  This is not a decimal128 interchange format; it does not expose
+  infinities, NaNs, signed zeros, or status bits.
+- Transcendental operations use extra digits and independent
+  high-precision reference vectors. Correct rounding for every
+  input is not claimed. Very large radian angles are rejected if
+  the engine cannot reduce them accurately. Binary remains
+  available through the same command.
 
 ## Phases (each = one PR, full gate green before merge)
 | # | Scope | Done when |
 |---|---|---|
 | P1 | RPN core: stack, LASTX, entry, arithmetic and scientific functions, STO/RCL + named variables, FIX/SCI/ENG/ALL, `rpn` CLI | HP-42S manual chapter 2–3 examples pass |
-| P2 | 34-digit decimal `Num`, Binary/Decimal switch | reference-vector suite; 0.1+0.2 exact |
-| P3 | Complex (rect/polar), strings/ALPHA, lists | manual complex examples pass |
-| P4 | Matrices: edit, inverse, det, transpose, row ops, linear solve, complex matrices | known-answer matrix suite |
-| P5 | Programming: memory, labels, GTO/XEQ/RTN, tests, flags, loops (ISG/DSE), local vars (LSTO), SST/BST, listing import/export + clipboard | public-domain 42S programs run to expected output |
-| P6 | Numerical SOLVE and integrator (programmable) | manual solver/integrator examples |
-| P7 | Statistics (Σ+, regressions, forecasts), BASE (word size, bit ops), time/date functions | known-answer suites; dates 1582-10-15..4320-09-10 |
-| P8 | State files, states manager, full copy/paste formats (scalars, matrices tab-delimited, programs) | round-trip + migration fixtures |
-| P9 | GUI: keypad + display + program view + variables, as a mode on the mode rail | wireframe approved (below); screenshots from real run |
-| P10 | Plus42: EQN parser/evaluator, direct+numeric solver, equation integration | equation suite |
-| P11 | Plus42: attached units + catalog, TVM/amortization, directories | unit and TVM known answers |
-| P12 | Plus42: XY plotting + plot viewer, big display options | plot export + visual check on Windows |
-| P13 | Compatibility pass: corpus of 42S programs, verification matrix, docs | claims in README match tests |
+| P2 | 34-digit decimal, binary/decimal switch | independent arithmetic and scientific vectors, exact 0.1 + 0.2, both modes from the executable, separate state round trips, and boundary/overflow tests |
+| P3 | Complex (rect/polar), strings/ALPHA, lists | independent rectangular/polar examples; typed values survive stack, variables, and state; bad types preserve the stack |
+| P4 | Matrices: edit, inverse, det, transpose, row ops, linear solve, complex matrices | known answers for real and complex cases, plus singular and size-limit errors |
+| P5 | Programming: memory, labels, GTO/XEQ/RTN, tests, flags, loops (ISG/DSE), local vars (LSTO), SST/BST, listing import/export + clipboard | original or public-domain listings round trip; examples reach expected outputs; bounded loop, recursion and cancel tests |
+| P6 | Numerical SOLVE and integrator (programmable) | reference roots/areas pass through program input; invalid domains and nonconvergence are explicit |
+| P7 | Statistics (Σ+, regressions, forecasts), BASE (word size, bit ops), time/date functions | known answers, word-size and sign boundaries, date bounds 1582-10-15..4320-09-10 |
+| P8 | State files, states manager, full copy/paste formats (scalars, matrices tab-delimited, programs) | state and clipboard round trips; old-version migration, new-version refusal, and corrupt file preservation |
+| P9 | GUI: keypad + display + program view + variables, as a mode on the mode rail | approved wireframe before implementation; native Windows keyboard, visual, and accessible-control checks |
+| P10 | Plus42: EQN parser/evaluator, direct+numeric solver, equation integration | equation suite with known solutions, integrals, invalid syntax, and ambiguous roots |
+| P11 | Plus42: attached units + catalog, TVM/amortization, directories | independent conversion and amortization values; reject incompatible dimensions; directory save/reopen |
+| P12 | Plus42: XY plotting + plot viewer, big display options | validate samples and gaps in exported points; open and resize plots on native Windows |
+| P13 | Compatibility pass: corpus of 42S programs, verification matrix, docs | independent program corpus comparison; versions, deviations and unverified cases documented |
 
 Out of scope unless asked: HP-82240 printer emulation, skin files,
 accelerometer/GPS/compass, Android/iOS builds (CalcDex is

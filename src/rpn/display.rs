@@ -1,6 +1,8 @@
 //! Display formats: FIX / SCI / ENG / ALL (HP-42S style).
 //! Pure functions; never panic on any f64.
 
+use super::dec::{Dec, Rnd};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Disp {
     Fix(u8),
@@ -117,5 +119,57 @@ pub fn format_num(x: f64, d: Disp) -> String {
         Disp::Sci(n) => sci(x, n),
         Disp::Eng(n) => eng(x, n),
         Disp::All => all(x),
+    }
+}
+
+pub fn format_decimal(x: &Dec, mode: Disp) -> String {
+    let scientific = |x: &Dec, n: u8, engineering: bool| {
+        let precision = usize::from(n) + 1;
+        let value = x.round(precision, Rnd::HalfEven);
+        let mut digits = value.coef.to_dec_string();
+        digits.extend(std::iter::repeat('0').take(precision.saturating_sub(digits.len())));
+        let e = if value.is_zero() { 0 } else { value.adj_exp() };
+        let e_out = if engineering { e - e.rem_euclid(3) } else { e };
+        let sign = if value.neg { "-" } else { "" };
+        format!("{sign}{}E{e_out}", place_point(&digits, 1 + e - e_out))
+    };
+    match mode {
+        Disp::Sci(n) => scientific(x, n, false),
+        Disp::Eng(n) => scientific(x, n, true),
+        Disp::Fix(n) => {
+            if x.adj_exp() >= 12 {
+                return scientific(x, n, false);
+            }
+            let value = x.round_decimals_half_up(i32::from(n));
+            let digits = value.coef.to_dec_string();
+            let mut text = place_point(&digits, digits.len() as i32 + value.exp);
+            if n > 0 {
+                let current = text
+                    .split_once('.')
+                    .map_or(0, |(_, fraction)| fraction.len());
+                if current == 0 {
+                    text.push('.');
+                }
+                text.extend(std::iter::repeat('0').take(usize::from(n).saturating_sub(current)));
+            }
+            if value.neg {
+                text.insert(0, '-');
+            }
+            text
+        }
+        Disp::All => {
+            if x.is_zero() {
+                return "0".into();
+            }
+            let sign = if x.neg { "-" } else { "" };
+            let e = x.adj_exp();
+            let digits = x.coef.to_dec_string();
+            let digits = digits.trim_end_matches('0');
+            if (-5..=33).contains(&e) {
+                format!("{sign}{}", place_point(digits, e + 1))
+            } else {
+                format!("{sign}{}E{e}", place_point(digits, 1))
+            }
+        }
     }
 }

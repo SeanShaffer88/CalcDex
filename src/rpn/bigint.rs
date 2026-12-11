@@ -68,8 +68,8 @@ impl Big {
         }
         let mut r = Vec::with_capacity(self.0.len());
         let mut borrow = 0i64;
-        for i in 0..self.0.len() {
-            let mut d = self.0[i] as i64 - borrow - *o.0.get(i).unwrap_or(&0) as i64;
+        for (i, limb) in self.0.iter().enumerate() {
+            let mut d = i64::from(*limb) - borrow - i64::from(*o.0.get(i).unwrap_or(&0));
             if d < 0 {
                 d += 1 << 32;
                 borrow = 1;
