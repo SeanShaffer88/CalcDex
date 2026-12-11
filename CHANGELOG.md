@@ -6,6 +6,8 @@
   For example, 0.1 plus 0.2 gives exactly 0.3.
 - Decimal and binary modes keep separate saved stacks. Existing stacks do
   not change when you use decimal mode.
+- Use complex numbers, text, and lists in the RPN calculator. Save them
+  without changing your existing numeric stacks.
 
 ## [0.10.6] - 2026-12-11
 

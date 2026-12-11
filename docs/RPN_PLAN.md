@@ -1,8 +1,8 @@
 # RPN / Programmable Mode — Architecture & UX Plan
 
-Status: P1 is in the 0.10.6 release. P2 is implemented on the
-development branch. P3–P13 are open; no full HP-42S or Plus42
-compatibility claim is made.
+Status: P1 is in the 0.10.6 release. The development branch adds
+P2 decimal and the P3 typed stack. P4–P13 are open; no full
+HP-42S or Plus42 compatibility claim is made.
 Decision: scope (b) — an HP-42S-compatible RPN/programmable mode
 inside CalcDex, then the Plus42-style extras. Recorded in DECISIONS.md.
 
@@ -66,6 +66,7 @@ and CLI share one dispatch (AGENTS.md invariant).
 CalcDex rpn "2 3 + 4 *"            one-shot, prints X (and stack with --stack)
 CalcDex rpn --state NAME ...       use/save a named state
 CalcDex rpn --number-mode decimal "0.1 0.2 + ALL"
+CalcDex rpn --typed "3 4 COMPLEX ABS"
 CalcDex rpn --json ...             machine-readable result
 ```
 Binary is the default. Named decimal states use `rpn-NAME.decimal.txt`,
@@ -77,6 +78,32 @@ are not available yet.
 Input tokens: numbers (incl. `1.5e-3`), HP-42S mnemonics (`ENTER`,
 `STO 01`, `RCL "A"`). Program tokens such as `XEQ "NAME"`
 and `PRGM` lines are part of P5.
+
+### Typed stack (P3)
+
+- `--typed` enables complex numbers, text, and lists. It works with
+  either number mode. Numeric-only invocations and state files do not change.
+- Enter real and imaginary parts, then `COMPLEX`. Use `RECT` or `POLAR`
+  for the presentation and the interpretation of new pairs. The core
+  supports addition, subtraction, multiplication, division, square,
+  square root, reciprocal, conjugate, magnitude and component extraction.
+  Complex powers, logarithms and trigonometry are not implemented.
+- Quoted text is a stack value. `ALPHA "label"` sets the text register;
+  `ASTO name` stores its first six characters, `ARCL name` appends
+  a stored value, `ALENG` gives the length, and `CLA` clears it.
+- Create a list with `NEWLIST` or `->LIST`. Append or join items
+  with `APPEND` and `EXTEND`. Use `LENGTH` and `REV` on lists
+  or text. Basic arithmetic works on numeric items. The four-level
+  stack can pack or unpack three items with `->LIST` or `LIST->`;
+  larger lists use append operations. The current list and text limits
+  are safety bounds, not hardware or simulator parity claims.
+- Named typed stacks use `rpn-NAME.typed.txt` or
+  `rpn-NAME.typed-decimal.txt`. JSON keeps the display strings and adds
+  exact values in `values`, including both complex components and
+  each list item. The native window remains planned under P9.
+
+Clean-room behavior sources: the published [HP-42S Owner’s Manual](https://literature.hpcalc.org/items/929),
+chapter 6, and the [public Free42 feature documentation](https://thomasokken.com/free42/).
 
 ## Numbers
 - Phase 1: `Num` wraps f64 (Free42 "Binary" equivalent). Documented

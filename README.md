@@ -200,6 +200,7 @@ CalcDex rpn "1 3 / ALL"           prints 0.333333333333
 CalcDex rpn "5 ENTER 3 -" --stack shows T/Z/Y/X
 CalcDex rpn "12 STO A" --state work    keep variables between runs
 CalcDex rpn "0.1 0.2 + ALL" --number-mode decimal --stateless
+CalcDex rpn "3 4 COMPLEX ABS" --typed --stateless
 ```
 
 Tokens are separated by spaces: numbers (`1.5e-3`), operators,
@@ -209,6 +210,11 @@ above. Use `ALL` to show all 34 digits when available. Decimal
 and binary modes keep separate saved stacks. Errors show a
 stable code such as `[RPN-103]`. See [the RPN plan](docs/RPN_PLAN.md)
 for features that are not available yet.
+
+Use `--typed` for complex numbers, text, and lists. The last
+example gives the magnitude of 3 + 4i, which is 5. Use `--json`
+for exact components and list items. Typed state files do not
+replace numeric state files.
 
 Numbers go in the same order as the labelled boxes in the window.
 For unit converters the two extra numbers pick the units from the

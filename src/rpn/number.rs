@@ -13,6 +13,8 @@ type Math<N> = Option<Result<N, RpnError>>;
 pub trait RpnNumber: Clone + Sized {
     const MODE: &'static str;
     const STATE_SUFFIX: &'static str;
+    const DECIMAL: bool = false;
+    const TYPED: bool = false;
 
     fn zero() -> Self;
     fn pi() -> Self;
@@ -22,6 +24,44 @@ pub trait RpnNumber: Clone + Sized {
     fn arith(op: char, left: &Self, right: &Self) -> Result<Self, RpnError>;
     fn binary(op: &str, y: &Self, x: &Self) -> Math<Self>;
     fn unary(op: &str, x: &Self, angle: Angle) -> Math<Self>;
+
+    fn sign(&self) -> std::cmp::Ordering;
+
+    fn parse_state(text: &str) -> Option<Self> {
+        Self::parse_input(text).ok().flatten()
+    }
+
+    fn quoted(_text: &str) -> Result<Option<Self>, RpnError> {
+        Ok(None)
+    }
+
+    fn render_in(&self, display: Disp, _angle: Angle, _polar: bool) -> String {
+        self.render(display)
+    }
+
+    fn from_complex(_y: &Self, _x: &Self, _angle: Angle, _polar: bool) -> Result<Self, RpnError> {
+        Err(invalid())
+    }
+
+    fn complex_parts(&self, _angle: Angle, _polar: bool) -> Result<Option<(Self, Self)>, RpnError> {
+        Ok(None)
+    }
+
+    fn list_from(_items: Vec<Self>) -> Result<Self, RpnError> {
+        Err(invalid())
+    }
+
+    fn list_items(&self) -> Option<&[Self]> {
+        None
+    }
+
+    fn list_count(&self) -> Option<usize> {
+        None
+    }
+
+    fn exact_json(&self) -> Option<String> {
+        None
+    }
 }
 
 fn arithmetic(op: &str) -> Option<char> {
@@ -52,6 +92,9 @@ impl RpnNumber for f64 {
     }
     fn render(&self, display: Disp) -> String {
         format_num(*self, display)
+    }
+    fn sign(&self) -> std::cmp::Ordering {
+        self.partial_cmp(&0.0).unwrap_or(Equal)
     }
 
     fn arith(op: char, left: &Self, right: &Self) -> Result<Self, RpnError> {
@@ -255,6 +298,7 @@ fn trig(x: &Dec, angle: Angle, op: &str) -> Result<Dec, RpnError> {
 impl RpnNumber for Dec {
     const MODE: &'static str = "decimal";
     const STATE_SUFFIX: &'static str = ".decimal.txt";
+    const DECIMAL: bool = true;
 
     fn zero() -> Self {
         Dec::zero()
@@ -280,6 +324,9 @@ impl RpnNumber for Dec {
     }
     fn render(&self, display: Disp) -> String {
         format_decimal(self, display)
+    }
+    fn sign(&self) -> std::cmp::Ordering {
+        self.cmp_val(&Self::zero())
     }
 
     fn arith(op: char, left: &Self, right: &Self) -> Result<Self, RpnError> {

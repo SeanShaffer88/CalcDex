@@ -1,5 +1,20 @@
 # Developer Notes
 
+## Unreleased
+
+### RPN decimal mode
+
+- [PR #33](https://github.com/SeanShaffer88/CalcDex/pull/33) merged as
+  `1b39b54`. It connects the existing decimal engine to the same stack
+  dispatcher as binary mode. Do not convert decimal values to binary floats
+  for calculations, formatting, or state files.
+- Global `--stateless` checks must let RPN reach its own command handler.
+  That handler rejects named states when `--stateless` is active. Older
+  binary files remain separate from decimal files and retain their format.
+- Use independent decimal arithmetic and scientific vectors plus tests
+  against the actual executable. Include the subnormal boundary and
+  preserve the sign when reducing a small negative degree angle.
+
 ## 0.10.6
 
 ### Keyboard focus and History

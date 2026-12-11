@@ -5,8 +5,11 @@ use super::display::Disp;
 use super::number::RpnNumber;
 use super::{Angle, RpnError, Session, MAX_VARS};
 use crate::paths::{atomic_write, data_file};
+use std::fmt::Write;
+use std::io::Read;
 
 pub const STATE_SCHEMA_VERSION: u32 = 1;
+const MAX_STATE_BYTES: usize = 8 * 1024 * 1024;
 
 pub fn valid_state_name(name: &str) -> bool {
     !name.is_empty()
@@ -36,6 +39,13 @@ fn serialize_number<N: RpnNumber>(s: &Session<N>) -> String {
     out.push_str(&format!("angle={}\n", s.angle.label()));
     out.push_str(&format!("disp={}\n", s.disp.to_file()));
     out.push_str(&format!("lift={}\n", u8::from(s.lift)));
+    if N::TYPED {
+        out.push_str(&format!("polar={}\nalpha=", u8::from(s.polar)));
+        for byte in s.alpha.bytes() {
+            let _ = write!(out, "{byte:02x}");
+        }
+        out.push('\n');
+    }
     let stack = s.stack.each_ref().map(N::state_text).join("|");
     out.push_str(&format!("stack={stack}\n"));
     out.push_str(&format!("lastx={}\n", s.lastx.state_text()));
@@ -53,7 +63,7 @@ pub enum ParseOutcome<N = f64> {
 }
 
 fn num<N: RpnNumber>(s: &str) -> Option<N> {
-    N::parse_input(s).ok().flatten()
+    N::parse_state(s)
 }
 
 pub fn parse(text: &str) -> ParseOutcome {
@@ -61,6 +71,9 @@ pub fn parse(text: &str) -> ParseOutcome {
 }
 
 fn parse_number_state<N: RpnNumber>(text: &str) -> ParseOutcome<N> {
+    if text.len() > MAX_STATE_BYTES {
+        return ParseOutcome::Bad("state file is too large".into());
+    }
     // Check the schema before reading any values. A future writer may use
     // fields the current parser cannot interpret and must not overwrite.
     let version = match text
@@ -100,6 +113,27 @@ fn parse_number_state<N: RpnNumber>(text: &str) -> ParseOutcome<N> {
                 None => return ParseOutcome::Bad(format!("bad disp '{v}'")),
             },
             "lift" => s.lift = v == "1",
+            "polar" if N::TYPED => match v {
+                "0" => s.polar = false,
+                "1" => s.polar = true,
+                _ => return ParseOutcome::Bad("bad coordinate mode".into()),
+            },
+            "alpha" if N::TYPED => {
+                if v.len() > super::MAX_ALPHA * 2
+                    || v.len() % 2 != 0
+                    || !v.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return ParseOutcome::Bad("bad ALPHA text".into());
+                }
+                let bytes = (0..v.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&v[i..i + 2], 16))
+                    .collect::<Result<Vec<_>, _>>();
+                s.alpha = match bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
+                    Some(text) => text,
+                    None => return ParseOutcome::Bad("bad ALPHA text".into()),
+                };
+            }
             "stack" => {
                 let parts: Vec<&str> = v.split('|').collect();
                 if parts.len() != 4 {
@@ -163,8 +197,8 @@ pub fn load_number<N: RpnNumber>(name: &str) -> Result<Loaded<N>, RpnError> {
         ));
     }
     let path = data_file(&number_file_name::<N>(name));
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Loaded {
                 session: Session::with_number(),
@@ -179,6 +213,18 @@ pub fn load_number<N: RpnNumber>(name: &str) -> Result<Loaded<N>, RpnError> {
             ))
         }
     };
+    let mut text = String::new();
+    file.take(MAX_STATE_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| {
+            RpnError::new("RPN-107", format!("Cannot read state '{name}': {error}"))
+        })?;
+    if text.len() > MAX_STATE_BYTES {
+        return Err(RpnError::new(
+            "RPN-107",
+            format!("State '{name}' is too large to read. The file was not changed."),
+        ));
+    }
     match parse_number_state(&text) {
         ParseOutcome::Ok(s) => Ok(Loaded {
             session: *s,
