@@ -141,8 +141,8 @@ try {
     [CalcDexGuiAcceptanceWin32]::SetForegroundWindow($hwnd) | Out-Null
     Start-Sleep -Milliseconds 500
 
-    $windowRect = New-Object CalcDexGuiAcceptanceWin32.Rect
-    $clientRect = New-Object CalcDexGuiAcceptanceWin32.Rect
+    $windowRect = [CalcDexGuiAcceptanceWin32+Rect]::new()
+    $clientRect = [CalcDexGuiAcceptanceWin32+Rect]::new()
     [CalcDexGuiAcceptanceWin32]::GetWindowRect($hwnd, [ref]$windowRect) | Out-Null
     [CalcDexGuiAcceptanceWin32]::GetClientRect($hwnd, [ref]$clientRect) | Out-Null
     $outerWidth = $windowRect.Right - $windowRect.Left
