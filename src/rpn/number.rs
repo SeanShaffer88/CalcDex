@@ -10,11 +10,19 @@ use std::cmp::Ordering::{Equal, Greater, Less};
 
 type Math<N> = Option<Result<N, RpnError>>;
 
+pub enum MatrixEdit<'a, V> {
+    Put(&'a V, &'a V, &'a V),
+    Swap(&'a V, &'a V),
+    Scale(&'a V, &'a V),
+    Add(&'a V, &'a V, &'a V),
+}
+
 pub trait RpnNumber: Clone + Sized {
     const MODE: &'static str;
     const STATE_SUFFIX: &'static str;
     const DECIMAL: bool = false;
     const TYPED: bool = false;
+    const STATE_SCHEMA: u32 = 1;
 
     fn zero() -> Self;
     fn pi() -> Self;
@@ -61,6 +69,14 @@ pub trait RpnNumber: Clone + Sized {
 
     fn exact_json(&self) -> Option<String> {
         None
+    }
+
+    fn matrix_cell(&self, _row: &Self, _column: &Self) -> Result<Self, RpnError> {
+        Err(invalid())
+    }
+
+    fn edit_matrix(&self, _edit: MatrixEdit<'_, Self>) -> Result<Self, RpnError> {
+        Err(invalid())
     }
 }
 

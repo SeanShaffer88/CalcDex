@@ -32,7 +32,7 @@ pub fn serialize(s: &Session) -> String {
 }
 
 fn serialize_number<N: RpnNumber>(s: &Session<N>) -> String {
-    let mut out = format!("schema_version={STATE_SCHEMA_VERSION}\n");
+    let mut out = format!("schema_version={}\n", N::STATE_SCHEMA);
     if N::MODE != "binary" {
         out.push_str(&format!("number_mode={}\n", N::MODE));
     }
@@ -81,8 +81,8 @@ fn parse_number_state<N: RpnNumber>(text: &str) -> ParseOutcome<N> {
         .find_map(|line| line.strip_prefix("schema_version="))
     {
         Some(value) => match value.trim_end_matches('\r').parse::<u32>() {
-            Ok(n) if n > STATE_SCHEMA_VERSION => return ParseOutcome::Newer(n),
-            Ok(n) if n == STATE_SCHEMA_VERSION => n,
+            Ok(n) if n > N::STATE_SCHEMA => return ParseOutcome::Newer(n),
+            Ok(n) if n == STATE_SCHEMA_VERSION || n == N::STATE_SCHEMA => n,
             _ => return ParseOutcome::Bad("bad schema_version".into()),
         },
         None => return ParseOutcome::Bad("no schema_version line".into()),

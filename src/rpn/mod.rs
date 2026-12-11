@@ -13,10 +13,11 @@ pub mod consts;
 pub mod dec;
 pub mod dec_math;
 pub mod display;
+pub mod matrix;
 pub mod number;
 pub mod state;
 pub mod value;
-use number::RpnNumber;
+use number::{MatrixEdit, RpnNumber};
 
 use display::Disp;
 use std::collections::BTreeMap;
@@ -593,6 +594,25 @@ impl<N: RpnNumber> Session<N> {
                 "ALENG" if N::TYPED => {
                     let length = self.alpha.chars().count().to_string();
                     self.push_value(N::parse_input(&length)?.ok_or_else(invalid)?);
+                }
+                "GETMI" if N::TYPED => {
+                    let name = Self::name_arg(&toks, &mut i, "GETMI")?;
+                    let cell = self
+                        .var(&name)?
+                        .matrix_cell(&self.stack[1], &self.stack[0])?;
+                    self.push_value(cell);
+                }
+                "PUTMI" | "MSWAPROW" | "MSCALEROW" | "MADDROW" if N::TYPED => {
+                    let name = Self::name_arg(&toks, &mut i, &w)?;
+                    let [x, y, z, _] = &self.stack;
+                    let edit = match w.as_str() {
+                        "PUTMI" => MatrixEdit::Put(z, y, x),
+                        "MSWAPROW" => MatrixEdit::Swap(y, x),
+                        "MSCALEROW" => MatrixEdit::Scale(y, x),
+                        _ => MatrixEdit::Add(z, y, x),
+                    };
+                    let value = self.var(&name)?.edit_matrix(edit)?;
+                    self.store(name, value)?;
                 }
                 "ALL" => self.disp = Disp::All,
                 "FIX" => self.disp = Disp::Fix(Self::digits_arg(&toks, &mut i, "FIX")?),

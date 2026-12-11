@@ -1,14 +1,16 @@
 //! Typed RPN registers. Complex components use the selected real-number
 //! engine, so decimal mode never silently converts them to binary floats.
 
-use super::{display::Disp, div0, invalid, json_quote, number::RpnNumber, range, Angle, RpnError};
+use super::matrix::{Matrix, MAX_AXIS};
+use super::number::{MatrixEdit, RpnNumber};
+use super::{display::Disp, div0, invalid, json_quote, range, Angle, RpnError};
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 use std::fmt::Write;
 
 const MAX_TEXT: usize = 1024;
 const MAX_ITEMS: usize = 64;
 const MAX_DEPTH: usize = 16;
-const MAX_STATE_VALUE: usize = 4096;
+const MAX_STATE_VALUE: usize = 8192;
 
 #[derive(Clone, Debug)]
 pub enum Value<N> {
@@ -16,6 +18,7 @@ pub enum Value<N> {
     Complex(N, N),
     Text(String),
     List(Vec<Self>),
+    Matrix(Matrix<N>),
 }
 
 fn small<N: RpnNumber>(value: i64) -> Result<N, RpnError> {
@@ -117,6 +120,56 @@ impl<N: RpnNumber> Value<N> {
         }
     }
 
+    pub(crate) fn is_scalar(&self) -> bool {
+        matches!(self, Self::Real(_) | Self::Complex(..))
+    }
+
+    pub(crate) fn scalar_magnitude(&self) -> Result<N, RpnError> {
+        match self {
+            Self::Real(x) => abs(x),
+            Self::Complex(x, y) => magnitude(x, y),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn matrix_index(&self) -> Result<usize, RpnError> {
+        let value = self.real()?;
+        (1..=MAX_AXIS)
+            .find(|n| {
+                small(*n as i64)
+                    .and_then(|n| N::arith('-', value, &n))
+                    .is_ok_and(|result| result.sign() == Equal)
+            })
+            .ok_or_else(|| {
+                RpnError::new("RPN-113", "Enter a whole matrix row or column from 1 to 8.")
+            })
+    }
+
+    fn decode_items(mut body: &str, depth: usize) -> Option<Vec<Self>> {
+        let mut items = Vec::new();
+        while !body.is_empty() {
+            if items.len() == MAX_ITEMS {
+                return None;
+            }
+            let (length, tail) = body.split_once(':')?;
+            let len: usize = length.parse().ok()?;
+            items.push(Self::decode(tail.get(..len)?, depth + 1)?);
+            body = tail.get(len..)?;
+        }
+        Some(items)
+    }
+
+    fn encode_items<'a>(mut out: String, items: impl IntoIterator<Item = &'a Self>) -> String
+    where
+        N: 'a,
+    {
+        for value in items {
+            let text = value.state_text();
+            let _ = write!(out, "{}:{text}", text.len());
+        }
+        out
+    }
+
     fn text(text: String) -> Result<Self, RpnError> {
         if text.len() > MAX_TEXT {
             return Err(range());
@@ -141,6 +194,7 @@ impl<N: RpnNumber> Value<N> {
     fn depth(&self) -> usize {
         match self {
             Self::List(list) => 1 + list.iter().map(Self::depth).max().unwrap_or(0),
+            Self::Matrix(_) => 1,
             _ => 0,
         }
     }
@@ -164,18 +218,19 @@ impl<N: RpnNumber> Value<N> {
                 .ok()?;
             return Self::text(String::from_utf8(bytes).ok()?).ok();
         }
-        if let Some(mut body) = text.strip_prefix("L:") {
-            let mut list = Vec::new();
-            while !body.is_empty() {
-                if list.len() == MAX_ITEMS {
-                    return None;
-                }
-                let (length, tail) = body.split_once(':')?;
-                let len: usize = length.parse().ok()?;
-                list.push(Self::decode(tail.get(..len)?, depth + 1)?);
-                body = tail.get(len..)?;
-            }
-            return Self::list(list).ok();
+        if let Some(body) = text.strip_prefix("L:") {
+            return Self::list(Self::decode_items(body, depth)?).ok();
+        }
+        if let Some(body) = text.strip_prefix("M:") {
+            let (rows, body) = body.split_once(':')?;
+            let (cols, body) = body.split_once(':')?;
+            return Matrix::new(
+                rows.parse().ok()?,
+                cols.parse().ok()?,
+                Self::decode_items(body, depth)?,
+            )
+            .ok()
+            .map(Self::Matrix);
         }
         Some(Self::Real(N::parse_state(text)?))
     }
@@ -227,6 +282,7 @@ impl<N: RpnNumber> RpnNumber for Value<N> {
     };
     const DECIMAL: bool = N::DECIMAL;
     const TYPED: bool = true;
+    const STATE_SCHEMA: u32 = 2;
 
     fn zero() -> Self {
         Self::Real(N::zero())
@@ -283,6 +339,17 @@ impl<N: RpnNumber> RpnNumber for Value<N> {
                     .collect::<Vec<_>>()
                     .join(",")
             ),
+            Self::Matrix(matrix) => format!(
+                "{{\"type\":\"matrix\",\"rows\":{},\"columns\":{},\"cells\":[{}]}}",
+                matrix.rows,
+                matrix.columns,
+                matrix
+                    .cells
+                    .iter()
+                    .filter_map(Self::exact_json)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
         })
     }
 
@@ -297,14 +364,11 @@ impl<N: RpnNumber> RpnNumber for Value<N> {
                 }
                 out
             }
-            Self::List(list) => {
-                let mut out = String::from("L:");
-                for value in list {
-                    let text = value.state_text();
-                    let _ = write!(out, "{}:{text}", text.len());
-                }
-                out
-            }
+            Self::List(list) => Self::encode_items("L:".into(), list),
+            Self::Matrix(matrix) => Self::encode_items(
+                format!("M:{}:{}:", matrix.rows, matrix.columns),
+                &matrix.cells,
+            ),
         }
     }
 
@@ -331,6 +395,21 @@ impl<N: RpnNumber> RpnNumber for Value<N> {
                 "[{}]",
                 list.iter()
                     .map(|v| v.render_in(display, angle, polar))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::Matrix(matrix) => format!(
+                "[{}]",
+                matrix
+                    .cells
+                    .chunks(matrix.columns)
+                    .map(|row| format!(
+                        "[{}]",
+                        row.iter()
+                            .map(|v| v.render_in(display, angle, polar))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -369,6 +448,15 @@ impl<N: RpnNumber> RpnNumber for Value<N> {
     fn arith(op: char, left: &Self, right: &Self) -> Result<Self, RpnError> {
         match (left, right) {
             (Self::Real(y), Self::Real(x)) => N::arith(op, y, x).map(Self::Real),
+            (Self::Matrix(y), Self::Matrix(x)) => match op {
+                '+' | '-' => y.add_sub(x, op).map(Self::Matrix),
+                '*' => y.multiply(x).map(Self::Matrix),
+                _ => Err(invalid()),
+            },
+            (Self::Matrix(m), scalar) if matches!(op, '*' | '/') => {
+                m.scale(scalar, op).map(Self::Matrix)
+            }
+            (scalar, Self::Matrix(m)) if op == '*' => m.scale(scalar, op).map(Self::Matrix),
             (Self::List(y), Self::List(x)) if y.len() != x.len() => Err(invalid()),
             (Self::List(y), Self::List(x)) => Self::list(
                 y.iter()
@@ -391,6 +479,17 @@ impl<N: RpnNumber> RpnNumber for Value<N> {
     }
 
     fn binary(op: &str, y: &Self, x: &Self) -> Option<Result<Self, RpnError>> {
+        if op == "NEWMAT" {
+            return Some((|| {
+                Matrix::zeros(y.matrix_index()?, x.matrix_index()?).map(Self::Matrix)
+            })());
+        }
+        if op == "MSOLVE" {
+            return Some(match (y, x) {
+                (Self::Matrix(a), Self::Matrix(b)) => a.solve(b.clone()).map(Self::Matrix),
+                _ => Err(invalid()),
+            });
+        }
         let math = match op {
             "+" => Some('+'),
             "-" => Some('-'),
@@ -461,7 +560,46 @@ impl<N: RpnNumber> RpnNumber for Value<N> {
                 "1/X" => small(1).and_then(|one| Self::arith('/', &Self::Real(one), x)),
                 _ => return None,
             }),
+            Self::Matrix(matrix) => Some(match op {
+                "TRANS" => matrix.transpose().map(Self::Matrix),
+                "DET" => matrix.determinant(),
+                "INVRT" => matrix.inverse().map(Self::Matrix),
+                _ => return None,
+            }),
             _ => None,
         }
+    }
+
+    fn matrix_cell(&self, row: &Self, column: &Self) -> Result<Self, RpnError> {
+        match self {
+            Self::Matrix(matrix) => matrix
+                .get(row.matrix_index()? - 1, column.matrix_index()? - 1)
+                .cloned(),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn edit_matrix(&self, edit: MatrixEdit<'_, Self>) -> Result<Self, RpnError> {
+        let Self::Matrix(matrix) = self else {
+            return Err(invalid());
+        };
+        let mut matrix = matrix.clone();
+        match edit {
+            MatrixEdit::Put(row, column, value) => matrix.put(
+                row.matrix_index()? - 1,
+                column.matrix_index()? - 1,
+                value.clone(),
+            )?,
+            MatrixEdit::Swap(a, b) => {
+                matrix.swap_rows(a.matrix_index()? - 1, b.matrix_index()? - 1)?
+            }
+            MatrixEdit::Scale(row, factor) => {
+                matrix.scale_row(row.matrix_index()? - 1, factor, '*')?
+            }
+            MatrixEdit::Add(from, dest, factor) => {
+                matrix.add_row(dest.matrix_index()? - 1, from.matrix_index()? - 1, factor)?
+            }
+        }
+        Ok(Self::Matrix(matrix))
     }
 }

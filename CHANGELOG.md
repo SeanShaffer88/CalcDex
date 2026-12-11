@@ -8,6 +8,8 @@
   not change when you use decimal mode.
 - Use complex numbers, text, and lists in the RPN calculator. Save them
   without changing your existing numeric stacks.
+- Build and edit matrices in the RPN calculator. Find determinants and
+  inverses, or solve a set of linear equations.
 
 ## [0.10.6] - 2026-12-11
 
