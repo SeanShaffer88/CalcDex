@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Press Enter in Search to open a calculator and go to its first input.
+- Press Enter in a number or date field to calculate. Pressing Enter in
+  History does not change your result or save another calculation.
+
 ## [0.10.5] - 2026-12-10
 
 - GUI-only layout patch: CalcDex now opens directly to the Expression
